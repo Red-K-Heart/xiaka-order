@@ -675,6 +675,7 @@
           $('#connectionStatus').textContent = '正式試算表已連線・訂單每30秒更新';
         $('#connectionNotice').textContent = '訂單狀態可由作業頁更新；系統管理員與店長可修改營業規則。開店、結算與設定草稿會自動保存在本機，離線變更不會自動寫入試算表。';
           renderOrders(); renderOpening(); renderSettings(); renderSettlement();
+          hydrateProduct2Inventory();
           startOrdersAutoRefresh();
           showToast(`已讀取 ${data.orders.length} 筆訂單與 ${(response.data.products || []).length} 項商品`);
         } catch (error) {
@@ -1092,7 +1093,7 @@
         $('#selectedDateSchedule').textContent = `${getBusinessTestStatus(day)}\n${specialStatus}；${weekdayNames[weekdayCode]}${businessDays.includes(weekdayCode) ? '為每週營業日' : '為每週公休日'}。\n訂餐時間：${settings.openTime || '未設定'}–${settings.closeTime || '未設定'}。\n可取餐時間：${settings.pickupStartTime || '未設定'}–${settings.pickupEndTime || '未設定'}；每 ${settings.pickupIntervalMinutes || 30} 分鐘一格。\n${note}`;
         $('#closedToggle').disabled = true; $('#specialNote').disabled = true;
         renderPickupSlotList(day, settings, readOnlyData && !readOnlyData.loading ? 'Settings' : '示意設定');
-        $('#stockList').innerHTML = settings.stock.map((item,index) => `<div class="stock-row"><div><div class="stock-name">${escapeHtml(item.name)}</div><div class="stock-sub">${item.quantity === 0 ? '庫存售完' : '可售數量'}</div></div><input class="qty-input" type="number" min="0" step="1" value="${Number(item.quantity) || 0}" data-qty="${index}" aria-label="${escapeHtml(item.name)}可售數量" ${!canEdit || !settingsEditMode ? 'disabled' : ''}><label class="switch-label"><input type="checkbox" data-hidden="${index}" ${item.manualHidden ? 'checked' : ''} ${!canEdit || !settingsEditMode ? 'disabled' : ''}>手動下架</label></div>`).join('');
+        $('#stockList').innerHTML = settings.stock.map((item,index) => `<div class="stock-row"><div><div class="stock-name">${escapeHtml(item.name)}</div><div class="stock-sub">${item.quantity === 0 ? '庫存售完' : '可售數量'}</div></div><input class="qty-input" type="number" min="0" step="1" value="${Number(item.quantity) || 0}" data-qty="${index}" aria-label="${escapeHtml(item.name)}可售數量" ${!canEdit || !settingsEditMode || item.inventoryManaged ? 'disabled' : ''}><label class="switch-label"><input type="checkbox" data-hidden="${index}" ${item.manualHidden ? 'checked' : ''} ${!canEdit || !settingsEditMode ? 'disabled' : ''}>手動下架</label></div>`).join('');
         $('#stockReason').disabled = !canEdit || !settingsEditMode;
         $('#editSettings').hidden = settingsEditMode;
         $('#editSettings').disabled = !canEdit;
@@ -1504,7 +1505,7 @@
         const currentDaySettings = getDaySettings($('#settingDate').value || today);
         const changes = { openTime, closeTime, pickupStartTime, pickupEndTime, pickupIntervalMinutes, businessDays,
           disabledSlots: currentDaySettings.disabledSlots || [], stockReason: $('#stockReason').value.trim(),
-          stock: $$('[data-qty]').map(input => { const item = stockSettings[Number(input.dataset.qty)]; return { id: item.id, quantity: Math.max(0, Number(input.value) || 0), manualHidden: !!$(`[data-hidden="${input.dataset.qty}"]`)?.checked, expectedQuantity: Number(item.stockQty ?? item.quantity) || 0, expectedReservedQty: Number(item.reservedQty) || 0 }; }) };
+          stock: $$('[data-qty]').map(input => { const item = stockSettings[Number(input.dataset.qty)]; return { id: item.id, quantity: Math.max(0, Number(input.value) || 0), manualHidden: !!$(`[data-hidden="${input.dataset.qty}"]`)?.checked, expectedQuantity: Number(item.stockQty ?? item.quantity) || 0, expectedReservedQty: Number(item.reservedQty) || 0, expectedListingStatus: String(item.listingStatus ?? '') }; }) };
         if (readOnlyData) {
           if (!signedInOperator || !confirm('確認更新試算表中的營業時間、取餐時段、每週營業日及商品庫存？')) return;
           changes.expected = {
@@ -1661,33 +1662,61 @@
         if (record) { record.status = 'reopened'; record.actor = role(); record.updatedAt = new Date().toISOString(); saveLocal(); renderSettlement(); showToast('示意結算已重開'); }
       });
 
-      // 庫存每日配額：沿用既有 operatorWrite 身分驗證與後台樣式。
+      // product2: preserve blank input, including explicit numeric zero overrides.
+      let inventoryProduct2Expected = null;
+      let inventoryProduct2Dirty = false;
       const inventoryV50 = document.createElement('section');
       inventoryV50.id = 'inventoryV50';
       inventoryV50.className = 'p-4 rounded-xl border border-amber-200 bg-white my-4';
-      inventoryV50.innerHTML = `<h3 class="font-bold mb-2">每日庫存與線上配額（V50）</h3>
+      inventoryV50.innerHTML = `<h3 class="font-bold mb-2">每日庫存與網購供應量</h3>
         <div class="flex flex-wrap gap-2 mb-2"><input id="inv50date" type="date" class="border rounded p-2"><input id="inv50id" placeholder="Product_ID" class="border rounded p-2"></div>
         <div class="grid grid-cols-2 gap-2">
-        <label>昨日保留量<input id="inv50opening" type="number" min="0" step="any" class="border rounded p-2 w-full"></label>
-        <label>昨日訂貨量<input id="inv50planned" type="number" min="0" step="any" class="border rounded p-2 w-full"></label>
-        <label>今日實際進貨<input id="inv50actual" type="number" min="0" step="any" class="border rounded p-2 w-full"></label>
-        <label>今日訂貨量<input id="inv50purchase" type="number" min="0" step="any" class="border rounded p-2 w-full"></label>
-        <label>今日合格結存<input id="inv50closing" type="number" min="0" step="any" class="border rounded p-2 w-full"></label>
-        <label>人工線上配額<input id="inv50quota" type="number" min="0" step="any" class="border rounded p-2 w-full"></label></div>
-        <div class="flex gap-3 my-3"><label><input id="inv50confirmed" type="checkbox"> 已確認進貨</label><label><input id="inv50manual" type="checkbox"> 人工覆寫配額</label></div>
+        <label>下訂單數量<input id="inv50planned" type="number" min="0" step="any" class="border rounded p-2 w-full"></label>
+        <label>保留／再製量<input id="inv50opening" type="number" min="0" step="any" class="border rounded p-2 w-full"></label>
+        <label>實際取得貨量<input id="inv50actual" type="number" min="0" step="any" class="border rounded p-2 w-full"></label>
+        <label>現場增減量（修正後最終數量）<input id="inv50adjusted" type="number" min="0" step="any" class="border rounded p-2 w-full"></label>
+        <label>換算係數（庫存單位／銷售單位）<input id="inv50conversion" type="number" min="0" step="any" class="border rounded p-2 w-full"></label>
+        <label>庫存單位<input id="inv50unit" type="text" class="border rounded p-2 w-full"></label></div>
+        <p id="inv50summary" class="text-sm my-3"></p>
         <button id="inv50save" class="bg-amber-700 text-white px-4 py-2 rounded">儲存庫存資料</button><p id="inv50message" class="text-sm mt-2"></p>`;
       document.body.appendChild(inventoryV50);
+      const inventoryProduct2Fields = {Purchase_Order_Qty:'inv50planned',Retained_Reprocess_Qty:'inv50opening',Actual_Received_Qty:'inv50actual',Adjusted_Final_Qty:'inv50adjusted',Conversion_Factor:'inv50conversion',Inventory_Base_Unit:'inv50unit'};
       document.getElementById('inv50date').value = actualTaipeiDay();
+      function hydrateProduct2Inventory(force = false) {
+        if(inventoryProduct2Dirty && !force)return;
+        const id=document.getElementById('inv50id').value.trim();
+        const product=(data.cachedProducts||[]).find(p=>p.id===id);
+        const record=product?.inventory;
+        inventoryProduct2Expected=record?Object.fromEntries(['Business_Date',...Object.keys(inventoryProduct2Fields)].map(k=>[k,record[k]??''])):null;
+        const day=document.getElementById('inv50date').value;
+        Object.entries(inventoryProduct2Fields).forEach(([key,inputId])=>{
+          const sameDay=record?.Business_Date===day;
+          document.getElementById(inputId).value = record && (sameDay || ['Conversion_Factor','Inventory_Base_Unit'].includes(key)) ? (record[key]??'') : '';
+        });
+        document.getElementById('inv50summary').textContent=record && record.Business_Date===day
+          ? `小結1：${record.Supply_Subtotal === '' ? '未設定' : record.Supply_Subtotal}；網購可供應總量：${record.Online_Supply_Total === '' ? '未設定' : record.Online_Supply_Total}；累計網購量：${record.Online_Order_Gross_Qty}；index取消：${record.Index_Cancel_Qty}；operator取消：${record.Operator_Cancel_Qty}；已占用：${record.Online_Occupied_Qty}；剩餘可訂：${record.Online_Available_Qty === '' ? '未設定' : record.Online_Available_Qty}`
+          : '請設定當日供應資料；空白沿用預估，填0表示確認為0。';
+        inventoryProduct2Dirty=false;
+      }
+      ['inv50id','inv50date'].forEach(id=>document.getElementById(id).addEventListener('change',()=>hydrateProduct2Inventory(true)));
+      Object.values(inventoryProduct2Fields).forEach(id=>document.getElementById(id).addEventListener('input',()=>{inventoryProduct2Dirty=true;}));
       document.getElementById('inv50save').addEventListener('click',async()=>{
-        const v=id=>document.getElementById(id).value, checked=id=>document.getElementById(id).checked;
-        const fields={Opening_Qty:v('inv50opening'),Planned_Inbound_Qty:v('inv50planned'),Actual_Inbound_Qty:v('inv50actual'),Purchase_Order_Qty:v('inv50purchase'),Closing_Qty:v('inv50closing'),Receipt_Confirmed:checked('inv50confirmed'),Quota_Manual_Override:checked('inv50manual')};
-        if(checked('inv50manual'))fields.Online_Active_Quota=v('inv50quota');
-        const changes={date:v('inv50date'),productId:v('inv50id').trim(),...fields};
-        const msg=document.getElementById('inv50message');
+        const v=id=>document.getElementById(id).value;
+        const msg=document.getElementById('inv50message'),button=document.getElementById('inv50save');
         if(!signedInOperator||offlineMode){msg.textContent='請先登入並連線';return;}
-        if(!changes.productId){msg.textContent='請輸入商品編號';return;}
-        try{const r=await requestOperatorWrite('updateInventoryDaily',null,changes);msg.textContent=r.warning||'已儲存；請重新整理查看最新配額';}
-        catch(e){msg.textContent='儲存失敗：'+e.message;}
+        if(!canManageSchedule()){msg.textContent='此操作需要店長或系統管理員權限';return;}
+        if(!inventoryProduct2Expected){msg.textContent='請輸入有效商品編號並載入資料';return;}
+        const changes={productId:v('inv50id').trim(),Business_Date:v('inv50date'),expected:inventoryProduct2Expected};
+        Object.entries(inventoryProduct2Fields).forEach(([key,id])=>{changes[key]=v(id);});
+        if(inventoryProduct2Expected.Business_Date && inventoryProduct2Expected.Business_Date!==changes.Business_Date && !confirm('此商品只保留一個營業日期的供應資料。切換日期會停止舊日期的新訂單，確認繼續？'))return;
+        if(button.disabled)return;
+        button.disabled=true;
+        try{
+          const r=await requestOperatorWrite('updateInventoryDaily',null,changes);
+          inventoryProduct2Dirty=false;await loadOperatorSnapshot();hydrateProduct2Inventory(true);
+          msg.textContent=r.warning||'已儲存，網購供應量已更新';
+        }catch(e){msg.textContent='儲存失敗：'+e.message;}
+        finally{button.disabled=false;}
       });
 
       roleSelect.addEventListener('change', () => { renderOpening(); renderSettings(); renderSettlement(); showToast(`展示角色已切換為「${role()}」`); });
@@ -1698,3 +1727,4 @@
   </script>
 </body>
 </html>
+
