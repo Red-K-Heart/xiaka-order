@@ -3921,7 +3921,7 @@ function operatorWriteProductStatus_(ss, payload, actor) {
 }
 
 function operatorDailyRecord_(ss, date) {
-  var table = operatorEnsureHeaders_(ss, "Daily_Settlements", ["Settlement_Date", "Opening_Status", "Expense_Details_JSON", "Updated_At", "Updated_By", "Revision"]);
+  var table = operatorEnsureHeaders_(ss, "Daily_Settlements", ["Settlement_Date", "Opening_Status", "Expense_Details_JSON", "Updated_At", "Updated_By", "Revision"].concat(XIAKA_CASH_HEADERS_));
   var found = operatorFindRow_(table, function (row) { return operatorFormatDate_(row.Settlement_Date, "yyyy-MM-dd") === date; });
   return { table: table, found: found };
 }
@@ -3956,7 +3956,7 @@ function operatorInventoryRows_(ss, date, inventory, mode, actor) {
 }
 
 function operatorWriteExpenseRecords_(ss, date, expenses, actor) {
-  var table = operatorEnsureHeaders_(ss, "Expenses", ["Expense_ID", "Date", "Category", "Amount", "Description", "Recorded_By", "Status"]);
+  var table = operatorEnsureHeaders_(ss, "Expenses", ["Expense_ID", "Date", "Category", "Amount", "Description", "Recorded_By", "Status", "Payment_Source"]);
   var prefix = "OPR-" + date.replace(/-/g, "") + "-";
   var existing = {};
   table.rows.forEach(function (row, index) {
@@ -3971,7 +3971,7 @@ function operatorWriteExpenseRecords_(ss, date, expenses, actor) {
       Expense_ID: id, Date: date, Category: String(item.category || "其他"),
       Amount: Math.max(0, Number(item.amount) || 0),
       Description: [String(item.name || "").trim(), String(item.note || "").trim()].filter(Boolean).join("｜"),
-      Recorded_By: actor.name || actor.email, Status: "啟用"
+      Recorded_By: actor.name || actor.email, Status: "啟用", Payment_Source: item.paymentSource
     };
     if (existing[id]) operatorWriteCells_(table.sheet, existing[id], table.headers, values);
     else operatorAppendRow_(table.sheet, table.headers, values);
@@ -4047,11 +4047,15 @@ function operatorWriteSettlement_(ss, payload, actor) {
   var expenses = Array.isArray(c.expenses) ? c.expenses.map(function (item) {
     var amount = Number(item.amount) || 0;
     if (!isFinite(amount) || amount < 0) throw new Error("支出金額無效。");
-    return { category: String(item.category || "其他"), name: String(item.name || ""), amount: amount, note: String(item.note || "") };
+    var source = String(item.paymentSource || "");
+    if (["錢櫃現金", "LINE Pay", "其他"].indexOf(source) < 0) throw new Error("請確認每筆支出的付款來源。");
+    return { category: String(item.category || "其他"), name: String(item.name || ""), amount: amount, note: String(item.note || ""), paymentSource: source };
   }) : [];
   var expenseTotal = expenses.reduce(function (sum, item) { return sum + item.amount; }, 0) + Math.max(0, Number(c.expenseBaseAmount) || 0);
+  var cash = xiakaSettlementCash_(c, expenses, found ? found.row.Opening_Float : 0);
   // Expense_Total 與 Waste_Cost_Total 是 Daily_Settlements 的公式欄，分別由 Expenses、Waste_Log 明細計算；不可用 GAS 覆寫公式。
   var values = { Settlement_Date: date, Status: c.status, Cash_Sales_Amount: Math.max(0, Number(c.cashSales) || 0), Waste_Cost_Manual: Math.max(0, Number(c.wasteAmount) || 0), Notes: String(c.note || ""), Expense_Details_JSON: JSON.stringify(expenses), Updated_At: new Date(), Updated_By: actor.name || actor.email, Revision: revision + 1 };
+  Object.keys(cash).forEach(function(k) { values[k] = cash[k]; });
   if (c.status === "closed") { values.Closed_At = new Date(); values.Closed_By = actor.name || actor.email; }
   if (found) operatorWriteCells_(table.sheet, found.rowNumber, table.headers, values);
   else {
@@ -4059,8 +4063,9 @@ function operatorWriteSettlement_(ss, payload, actor) {
     operatorWriteCells_(table.sheet, settlementRow, table.headers, values);
   }
   operatorInventoryRows_(ss, date, c.inventory, "settlement", actor);
+  xiakaInventorySnapshot_(ss).forEach(function(r){if(r.Business_Date===date)xiakaArchiveInventory_(ss,r);});
   operatorWriteExpenseRecords_(ss, date, expenses, actor);
-  operatorAudit_(ss, "SETTLEMENT-" + date, "saveSettlement", { revision: revision }, { status: c.status, cashSales: values.Cash_Sales_Amount, expenseTotal: expenseTotal, inventory: c.inventory || {}, expenses: expenses.map(function (item) { return { category: item.category, name: item.name, amount: item.amount }; }) }, actor, payload.state);
+  operatorAudit_(ss, "SETTLEMENT-" + date, "saveSettlement", { revision: revision }, { status: c.status, cashSales: values.Cash_Sales_Amount, cash: cash, expenseTotal: expenseTotal, inventory: c.inventory || {}, expenses: expenses.map(function (item) { return { category: item.category, name: item.name, amount: item.amount }; }) }, actor, payload.state);
   return { success: true, revision: revision + 1 };
 }
 
@@ -4242,7 +4247,15 @@ function getOperatorReadSnapshot_() {
       cashSales: Number(row.Cash_Sales_Amount) || 0,
       wasteAmount: Number(row.Waste_Cost_Manual) || 0,
       floatAmount: Number(row.Opening_Float) || 0,
-      countedCash: Number(row.Counted_Cash) || 0,
+      countedCash: xiakaBlank_(row.Counted_Cash) ? "" : Number(row.Counted_Cash),
+      linePaySales: Number(row.Line_Pay_Sales_Amount) || 0,
+      linePayRefund: Number(row.Line_Pay_Refund_Amount) || 0,
+      cashRefund: Number(row.Cash_Refund_Amount) || 0,
+      cashAdded: Number(row.Cash_Added_Amount) || 0,
+      cashRemoved: Number(row.Cash_Removed_Amount) || 0,
+      cashDrawerExpense: xiakaBlank_(row.Cash_Drawer_Expense_Amount) ? "" : Number(row.Cash_Drawer_Expense_Amount),
+      expectedCash: xiakaBlank_(row.Expected_Cash) ? "" : Number(row.Expected_Cash),
+      salesNet: xiakaBlank_(row.Sales_Net_Amount) ? "" : Number(row.Sales_Net_Amount),
       note: String(row.Notes || ""),
       expenseBaseAmount: String(row.Expense_Details_JSON || "").trim() ? 0 : Number(row.Expense_Total) || 0,
       expenses: (function () { try { return JSON.parse(String(row.Expense_Details_JSON || "[]")); } catch (_) { return []; } })(),
@@ -4270,7 +4283,8 @@ function getOperatorReadSnapshot_() {
     var date = operatorFormatDate_(row.Settlement_Date, "yyyy-MM-dd");
     var productId = String(row.Product_ID || "").trim();
     if (!date || date === "盤點日期" || !productId) return;
-    if (!settlements[date]) settlements[date] = { date: date, status: "draft", inventoryCounts: {} };
+    if (!settlements[date]) settlements[date] = { date: date, status: "draft", inventoryCounts: {}, inventory: {} };
+    if (!settlements[date].inventory) settlements[date].inventory = {};
     settlements[date].inventoryCounts[productId] = Number(row.Counted_Qty) || 0;
     settlements[date].inventory[productId] = {
       sold: Number(row.Sold_Qty) || 0,
@@ -4500,6 +4514,9 @@ function xiakaUpdateInventoryDaily_(ss,payload,actor) {
   });
   r=xiakaWithCounts_(r,xiakaOrderCounts_(ss));
   XIAKA_PRODUCT2_CALC_.forEach(function(k){values[k]=r[k];});
+  var previousDate=operatorFormatDate_(found.row.Business_Date,'yyyy-MM-dd').slice(0,10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(previousDate)) xiakaArchiveInventory_(ss,xiakaWithCounts_(found.row,xiakaOrderCounts_(ss)));
+  xiakaArchiveInventory_(ss,r);
   operatorWriteCells_(table.sheet,found.rowNumber,table.headers,values);
   operatorAudit_(ss,'PRODUCT-'+id,'updateInventoryDaily',found.row,values,actor,payload.state);
   return {success:true,record:r,warning:r.Online_Available_Qty!==''&&r.Online_Available_Qty<0?'供應總量低於已接訂單量，已停止新單，請處理供應差額。':''};
@@ -4531,7 +4548,7 @@ function xiakaOperatorProduct_(row,counts){
     quantity:today&&r.Online_Available_Qty!==''?Math.max(0,r.Online_Available_Qty):0,
     stockQty:today?Number(r.Online_Supply_Total)||0:0,reservedQty:today?r.Online_Occupied_Qty:0,
     manualHidden:!xiakaListed_(row),listingStatus:String(row.Status==null?'':row.Status),
-    inventoryManaged:true,inventory:r,rating:String(row.Rating||''),description:String(row.Description||'')};
+    inventoryManaged:true,inventory:r,unit:String(row.Sales_Unit||row.Unit||''),rating:String(row.Rating||''),description:String(row.Description||'')};
 }
 /** Remove only rows of a failed newly-created order while the ScriptLock is held. */
 function xiakaRollbackOrder_(ss,id){
@@ -4541,4 +4558,33 @@ function xiakaRollbackOrder_(ss,id){
     var data=sheet.getDataRange().getValues(),column=table.headers.indexOf('Order_ID');
     for(var i=data.length-1;i>=1;i--)if(String(data[i][column]||'')===id)sheet.deleteRow(i+1);
   });xiakaSyncProduct2_(ss);
+}
+
+
+/** v61: daily financial totals share Daily_Settlements; no duplicate cash ledger. */
+var XIAKA_CASH_HEADERS_ = ['Line_Pay_Sales_Amount','Line_Pay_Refund_Amount','Cash_Refund_Amount','Cash_Drawer_Expense_Amount','Cash_Added_Amount','Cash_Removed_Amount','Expected_Cash','Sales_Net_Amount'];
+function xiakaSettlementCash_(c, expenses, openingFloat) {
+  var fields={cashSales:'Cash_Sales_Amount',linePaySales:'Line_Pay_Sales_Amount',linePayRefund:'Line_Pay_Refund_Amount',cashRefund:'Cash_Refund_Amount',cashAdded:'Cash_Added_Amount',cashRemoved:'Cash_Removed_Amount'}, r={};
+  Object.keys(fields).forEach(function(k){r[fields[k]]=xiakaNum_(c[k],k);});
+  r.Cash_Drawer_Expense_Amount=expenses.reduce(function(sum,e){return sum+(e.paymentSource==='錢櫃現金'?e.amount:0);},0);
+  r.Counted_Cash=xiakaBlank_(c.countedCash)?'':xiakaNum_(c.countedCash,'實盤現金');
+  if(c.status==='closed' && r.Counted_Cash==='')throw new Error('完成結算前請輸入實盤現金；確認無現金請填0。');
+  r.Expected_Cash=xiakaNum_(openingFloat,'開店備用金')+r.Cash_Sales_Amount-r.Cash_Refund_Amount-r.Cash_Drawer_Expense_Amount+r.Cash_Added_Amount-r.Cash_Removed_Amount;
+  r.Sales_Net_Amount=r.Cash_Sales_Amount+r.Line_Pay_Sales_Amount-r.Cash_Refund_Amount-r.Line_Pay_Refund_Amount;
+  // Cash_Difference remains a native spreadsheet formula; LINE Pay never enters the drawer.
+  return r;
+}
+/** Product2 is the current working view; daily supply snapshots reuse the existing inventory history. */
+function xiakaArchiveInventory_(ss,r) {
+  var date=operatorFormatDate_(r.Business_Date,'yyyy-MM-dd').slice(0,10);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return;
+  var fields=XIAKA_PRODUCT2_INPUTS_.filter(function(k){return k!=='Business_Date';}).concat(XIAKA_PRODUCT2_CALC_,['Sales_Unit']);
+  var t=operatorEnsureHeaders_(ss,'Settlement_Inventory_Counts',['Settlement_Date','Product_ID','Item_Name','Unit'].concat(fields));
+  var found=operatorFindRow_(t,function(row){return operatorFormatDate_(row.Settlement_Date,'yyyy-MM-dd')===date&&String(row.Product_ID||'')===String(r.Product_ID);});
+  var values={Settlement_Date:date,Product_ID:r.Product_ID};
+  fields.forEach(function(k){values[k]=r[k]===undefined?'':r[k];});
+  values.Sales_Unit=r.Sales_Unit||r.Unit||'';
+  if(!found){values.Item_Name=r.Item_Name||'';values.Unit=r.Inventory_Base_Unit||'';}
+  var rowNumber=found?found.rowNumber:operatorFirstEmptyDataRow_(t.sheet,t.headers,'Settlement_Date',3);
+  operatorWriteCells_(t.sheet,rowNumber,t.headers,values);
 }
