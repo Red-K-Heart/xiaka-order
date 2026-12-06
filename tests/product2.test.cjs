@@ -26,6 +26,7 @@ function reset(){
  const desc=headers.map(h=>h==='Product_ID'?'品項編號':'');
  const p={Product_ID:'P1',Item_Name:'測試商品',Online_Name:'測試商品',Status:'上架',Price:30,Unit:'份',Business_Date:day,Purchase_Order_Qty:10,Retained_Reprocess_Qty:5,Actual_Received_Qty:'',Adjusted_Final_Qty:'',Conversion_Factor:2,Inventory_Base_Unit:'兩'};
  sheets.product2=new Sheet('product2',[headers,desc,[],headers.map(h=>p[h]??'')]);
+ sheets.Settlement_Inventory_Counts=new Sheet('Settlement_Inventory_Counts',[['Settlement_Date','Product_ID','Item_Name','Unit'],['營業日期','商品編號','品名','單位']]);
  sheets.Orders=new Sheet('Orders',[orderHeaders,orderHeaders.map(h=>h==='Order_ID'?'訂單編號':'')]);
  sheets.OrderItems=new Sheet('OrderItems',[['Order_ID','Product_ID','Quantity','Is_Gift'],['訂單編號','品項編號','數量','是否贈品']]);
  sheets.Order_Audit_Log=new Sheet('Order_Audit_Log',[auditHeaders]);
@@ -62,6 +63,36 @@ test('full writer rolls back partial Orders append when detail write fails',()=>
  sheets.OrderItems.getRange=function(...args){const range=orig(...args);const set=range.setValues.bind(range);range.setValues=vals=>{if(once&&args[0]>2){once=false;throw new Error('injected detail write failure');}return set(vals);};return range;};
  assert.throws(()=>ctx.saveOrderData_({customerName:'測試',customerPhone:'0912345678',pickupDate:day,pickupTimeSlot:'16:00',items:[{id:'P1',qty:2,price:30}],totalAmount:60}),/寫入失敗/);
  assert.equal(sheets.Orders.rows.length,2);assert.equal(sheets.OrderItems.rows.length,2);assert.equal(ctx.xiakaInventorySnapshot_(ss)[0].Online_Order_Gross_Qty,0);
+});
+test('LINE Pay and non-drawer expense do not enter cash drawer; transfers do not enter sales',()=>{
+ const c={cashSales:1000,linePaySales:500,cashRefund:100,linePayRefund:50,cashAdded:200,cashRemoved:300,countedCash:800,status:'closed'};
+ const r=ctx.xiakaSettlementCash_(c,[{amount:100,paymentSource:'錢櫃現金'},{amount:700,paymentSource:'LINE Pay'},{amount:600,paymentSource:'其他'}],100);
+ assert.equal(r.Expected_Cash,800);assert.equal(r.Sales_Net_Amount,1350);assert.equal(r.Cash_Drawer_Expense_Amount,100);assert.equal(r.Counted_Cash,800);
+ const r2=ctx.xiakaSettlementCash_({...c,linePaySales:99999,cashAdded:1000},[],100);assert.equal(r2.Expected_Cash,1700);assert.equal(r2.Sales_Net_Amount,100849);
+});
+test('uncounted cash remains blank; explicit zero confirms empty drawer and invalid money rejects',()=>{
+ assert.equal(ctx.xiakaSettlementCash_({status:'draft'},[],0).Counted_Cash,'');
+ assert.throws(()=>ctx.xiakaSettlementCash_({status:'closed'},[],0),/實盤現金/);
+ assert.equal(ctx.xiakaSettlementCash_({status:'closed',countedCash:0},[],0).Counted_Cash,0);
+ for(const v of [-1,Infinity,'bad'])assert.throws(()=>ctx.xiakaSettlementCash_({cashAdded:v},[],0),/非負數/);
+});
+test('daily supply archive uses date and header keys and preserves real closing count',()=>{
+ const r=ctx.xiakaInventorySnapshot_(ss)[0];ctx.xiakaArchiveInventory_(ss,r);
+ let t=ctx.operatorTable_(ss,'Settlement_Inventory_Counts',[]);ctx.operatorEnsureHeaders_(ss,'Settlement_Inventory_Counts',['Counted_Qty']);
+ t=ctx.operatorTable_(ss,'Settlement_Inventory_Counts',[]);const f=ctx.operatorFindRow_(t,x=>x.Product_ID==='P1');ctx.operatorWriteCells_(t.sheet,f.rowNumber,t.headers,{Counted_Qty:3});
+ ctx.xiakaArchiveInventory_(ss,{...r,Online_Available_Qty:0});
+ ctx.xiakaArchiveInventory_(ss,{...r,Business_Date:'2027-01-01',Actual_Received_Qty:0});
+ const rows=ctx.operatorReadRows_(ss,'Settlement_Inventory_Counts').filter(x=>x.Product_ID==='P1');
+ assert.equal(rows.length,2);assert.equal(rows.find(x=>x.Settlement_Date===day).Counted_Qty,3);assert.equal(rows.find(x=>x.Settlement_Date==='2027-01-01').Actual_Received_Qty,0);
+});
+test('settlement save persists tender totals and expense payment source through real writer',()=>{
+ sheets.Daily_Settlements=new Sheet('Daily_Settlements',[['Settlement_Date','Status','Opening_Float','Cash_Sales_Amount','Counted_Cash','Expense_Details_JSON','Revision','Waste_Cost_Manual','Notes','Closed_At','Closed_By'],['營業日期','狀態','備用金','','','',''],[day,'draft',100,0,'','[]',0]]);
+ sheets.Expenses=new Sheet('Expenses',[['Expense_ID','Date','Category','Amount','Description','Recorded_By','Status'],['開支編號','日期','類別','金額','說明','人員','狀態']]);
+ const changes={date:day,status:'closed',revision:0,cashSales:1000,linePaySales:500,cashAdded:100,cashRemoved:200,countedCash:950,expenses:[{category:'其他',name:'包材',amount:50,paymentSource:'錢櫃現金'}],inventory:{}};
+ ctx.operatorWriteSettlement_(ss,{changes,state:'cash-test'},manager);
+ const saved=ctx.operatorReadRows_(ss,'Daily_Settlements').find(r=>r.Settlement_Date===day);assert.equal(saved.Line_Pay_Sales_Amount,500);assert.equal(saved.Expected_Cash,950);assert.equal(saved.Counted_Cash,950);assert.equal(saved.Sales_Net_Amount,1500);
+ assert.equal(ctx.operatorReadRows_(ss,'Expenses').find(r=>r.Amount===50).Payment_Source,'錢櫃現金');
+ assert.throws(()=>ctx.operatorWriteSettlement_(ss,{changes:{...changes,revision:1}},manager),/已完成結算/);
 });
 for(const file of ['index.html','operator.html']){const html=fs.readFileSync(codeDir+'/'+file,'utf8');let scripts=0;for(const m of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)){if(m[1].trim()){new vm.Script(m[1],{filename:file});scripts++;}}console.log('PASS '+file+' inline syntax: '+scripts+' blocks');}
 console.log('Passed '+passes+' behavioral scenarios and both front-end syntax checks.');

@@ -36,7 +36,15 @@
     }
     * { box-sizing: border-box; }
     body { margin: 0; min-width: 320px; padding-bottom: 30px; background: var(--bg); font-size: 13px; }
-    body.offline-state { background: #55585d; }
+    body[data-connection-state="disconnected"], body[data-connection-state="offline"] {
+      --bg:#171e29; --surface:#253346; --surface-soft:#304359; --line:#66809c;
+      --text:#e6edf6; --muted:#b9c9dc; --brand:#6589ad; --header-bg:#263a50;
+      --header-muted:#d3e1f1; --header-line:#6e8aa7; --brand-fg:#fff;
+    }
+    body[data-connection-state="connecting"] { --header-bg:#735312; --header-muted:#fff0be; --header-line:#d3b356; }
+    body[data-connection-state="disconnected"] .sync-dot, body[data-connection-state="offline"] .sync-dot { background:#adc5df; }
+    body[data-connection-state="connecting"] .sync-dot { background:#ffe089; }
+    body[data-connection-state="connected"] .sync-dot { background:#79c491; }
     button, input, select, textarea { font: inherit; }
     button { cursor: pointer; }
     button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
@@ -174,7 +182,7 @@
   }
   </style>
 </head>
-<body>
+<body data-connection-state="disconnected">
   <header class="app-header">
     <div class="header-inner">
       <div>
@@ -331,7 +339,7 @@
         <div class="field"><label for="settlementDate">日期</label><input class="input" id="settlementDate" type="date"></div>
         <div class="section">
           <div class="section-title"><h3>商品數量盤點</h3><span class="muted">輸入今日銷售、報廢、庫存與預計採購量</span></div>
-          <p class="muted">賣出數量是今日售出；報廢數量是報廢品；保留數量是庫存；下單備貨是預計向工廠叫料或採購的量。</p>
+          <p class="muted">賣出數量是今日售出；報廢數量是報廢品；保留數量是收攤實際剩貨；下單備貨是預計向工廠叫料或採購的量。網購剩餘可訂量不等於收攤實際剩貨。</p>
           <div id="settlementInventoryList"></div>
         </div>
         <div class="field"><label for="settlementNote">備註／差額原因</label><textarea class="textarea" id="settlementNote" placeholder="填寫交班或核對事項"></textarea></div>
@@ -348,12 +356,20 @@
         <button class="btn" id="addExpenseRecord" type="button">新增支出記錄</button>
       </div>
       <div class="section">
-        <div class="section-title"><h3>收支與成本合計</h3><span class="muted">結算金額</span></div>
+        <div class="section-title"><h3>收入與錢櫃核對</h3><span class="muted">LINE Pay 依實際收款手動登錄</span></div>
+        <p class="muted">收款填退款前總額，退款另填，請勿重複扣除。補入／取出現金不計營收；支出只在下方明細填一次，選擇付款來源。LINE Pay 不計入錢櫃。</p>
         <div class="amount-row">
           <div class="field"><label for="cashSales">現金收款金額</label><input class="input money" id="cashSales" inputmode="decimal" placeholder="0"></div>
+          <div class="field"><label for="linePaySales">LINE Pay 收款金額</label><input class="input money" id="linePaySales" type="number" min="0" step="any" inputmode="decimal" placeholder="0"></div>
+          <div class="field"><label for="cashRefund">現金退款</label><input class="input money" id="cashRefund" type="number" min="0" step="any" inputmode="decimal" placeholder="0"></div>
+          <div class="field"><label for="linePayRefund">LINE Pay 退款</label><input class="input money" id="linePayRefund" type="number" min="0" step="any" inputmode="decimal" placeholder="0"></div>
+          <div class="field"><label for="cashAdded">補入錢櫃現金</label><input class="input money" id="cashAdded" type="number" min="0" step="any" inputmode="decimal" placeholder="0"></div>
+          <div class="field"><label for="cashRemoved">取出錢櫃現金</label><input class="input money" id="cashRemoved" type="number" min="0" step="any" inputmode="decimal" placeholder="0"></div>
+          <div class="field"><label for="countedCash">收攤實盤現金（空白＝未確認）</label><input class="input money" id="countedCash" type="number" min="0" step="any" inputmode="decimal" placeholder="未確認"></div>
           <div class="field"><label for="expenseAmount">支出金額合計</label><input class="input money" id="expenseAmount" inputmode="decimal" placeholder="0" readonly></div>
           <div class="field"><label for="wasteAmount">報廢成本</label><input class="input money" id="wasteAmount" inputmode="decimal" placeholder="0"></div>
         </div>
+        <p id="cashReconciliation" class="status-note" aria-live="polite"></p>
       </div>
     </section>
   </main>
@@ -447,7 +463,7 @@
       let cancelArmed = new Set();
 
       function setConnectionBackground(isOffline) {
-        document.body.classList.toggle('offline-state', !!isOffline);
+        document.body.dataset.connectionState = isOffline ? 'offline' : (signedInOperator && operatorCredential && readOnlyData && !readOnlyData.loading && !offlineMode ? 'connected' : 'disconnected');
       }
       function saveLocal() {
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); }
@@ -619,7 +635,10 @@
           persistRemoteSnapshot(response.data);
           saveLocal();
           renderOrders();
+          setConnectionBackground(false);
         } catch (error) {
+          document.body.dataset.connectionState = 'disconnected';
+          $('#connectionStatus').textContent = '連線中斷・目前顯示上次資料';
           console.warn('[Operator] 訂單自動更新失敗：', error.message);
         } finally {
           ordersRefreshInFlight = false;
@@ -654,6 +673,7 @@
           return;
         }
         readOnlyData = { loading: true };
+        document.body.dataset.connectionState = 'connecting';
         renderOrders(); renderOpening(); renderSettings(); renderSettlement();
         $('#authUserStatus').textContent = `${signedInOperator.name || signedInOperator.email}・${signedInOperator.role}・讀取中`;
         try {
@@ -679,6 +699,8 @@
           startOrdersAutoRefresh();
           showToast(`已讀取 ${data.orders.length} 筆訂單與 ${(response.data.products || []).length} 項商品`);
         } catch (error) {
+          document.body.dataset.connectionState = 'disconnected';
+          $('#connectionStatus').textContent = '尚未連線・資料讀取失敗';
           $('#authUserStatus').textContent = `登入成功，資料讀取失敗：${error.message}`;
           showToast('作業資料讀取失敗，請檢查 GAS 部署與 Staff_Accounts');
         }
@@ -686,6 +708,7 @@
       function showAuthError(message) {
         clearTimeout(authTimeout); pendingAuthState = '';
         operatorCredential = '';
+        document.body.dataset.connectionState = 'disconnected';
         clearPersistedAuthSession();
         $('#authUserStatus').textContent = message;
         $('#googleSignIn').hidden = false; $('#authSignOut').hidden = true;
@@ -695,6 +718,7 @@
         if (!GAS_WEB_APP_URL.startsWith('https://script.google.com/macros/s/') || !GAS_WEB_APP_URL.endsWith('/exec')) {
           showAuthError('請先設定測試用 GAS /exec 網址'); return;
         }
+        document.body.dataset.connectionState = 'connecting';
         operatorCredential = response.credential;
         pendingAuthState = makeAuthState();
         $('#authUserStatus').textContent = restoring ? '正在恢復登入狀態…' : '正在由 GAS 驗證帳號與角色…';
@@ -1192,6 +1216,23 @@
         });
         return inventory;
       }
+      function collectCashValues(strict = false) {
+        return Object.fromEntries(['cashSales','linePaySales','linePayRefund','cashRefund','cashAdded','cashRemoved','countedCash'].map(id=>{
+          const raw=$('#'+id).value;
+          if(strict && raw!=='' && (!Number.isFinite(Number(raw)) || Number(raw)<0))throw new Error('金額必須為非負數。');
+          return [id,raw==='' && id==='countedCash'?'':Number(raw)||0];
+        }));
+      }
+      function renderCashReconciliation() {
+        const day=$('#settlementDate').value || today, c=collectCashValues();
+        const cashSales=Number($('#cashSales').value)||0;
+        const drawerExpense=settlementExpenseDrafts.reduce((sum,e)=>sum+(e.paymentSource==='錢櫃現金'?(Number(e.amount)||0):0),0);
+        const opening=Number(data.openings[day]?.floatAmount ?? data.settlements[day]?.floatAmount)||0;
+        const expected=opening+cashSales-c.cashRefund-drawerExpense+c.cashAdded-c.cashRemoved;
+        const net=cashSales+c.linePaySales-c.cashRefund-c.linePayRefund;
+        const unresolved=settlementExpenseDrafts.some(e=>!e.paymentSource)||settlementExpenseBaseAmount>0;
+        $('#cashReconciliation').textContent=`銷售淨收入：${money(net)}；錢櫃支出：${money(drawerExpense)}；應有現金：${money(expected)}；現金差額：${c.countedCash===''?'尚未盤點':money(c.countedCash-expected)}${unresolved?'。有舊支出尚未確認付款來源，請先核對。':''}`;
+      }
       function collectSettlementValues() {
         const inventoryCounts = {}, inventory = {};
         const grid = $('.settlement-inventory-grid');
@@ -1209,7 +1250,7 @@
             };
           });
         }
-        const expenses = settlementExpenseDrafts.map(item => ({ category: item.category || '其他', name: String(item.name || '').trim(), amount: Math.max(0, Number(item.amount) || 0), note: String(item.note || '').trim() }));
+        const expenses = settlementExpenseDrafts.map(item => ({ category: item.category || '其他', name: String(item.name || '').trim(), amount: Math.max(0, Number(item.amount) || 0), note: String(item.note || '').trim(), paymentSource: item.paymentSource || '' }));
         const expenseAmount = settlementExpenseBaseAmount + expenses.reduce((sum, item) => sum + item.amount, 0);
         return { inventoryCounts, inventory, expenses, expenseAmount };
       }
@@ -1229,7 +1270,7 @@
         const day = $('#settlementDate').value || today;
         const old = data.settlements[day] || {};
         if (!day || !$('.settlement-inventory-grid') || old.status === 'closed') return;
-        const values = collectSettlementValues();
+        const values = { ...collectSettlementValues(), ...collectCashValues() };
         data.settlements[day] = { ...old, date: day, status: old.status || 'draft', ...values,
           cashSales: Number($('#cashSales').value) || 0, wasteAmount: Number($('#wasteAmount').value) || 0,
           note: $('#settlementNote').value.trim(), actor: role(), updatedAt: new Date().toISOString(), pendingLocal: !!offlineMode };
@@ -1298,6 +1339,7 @@
       function updateExpenseTotal() {
         const itemTotal = settlementExpenseDrafts.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
         $('#expenseAmount').value = String(settlementExpenseBaseAmount + itemTotal);
+        renderCashReconciliation();
       }
       function renderExpenseLedger(record) {
         const locked = !canClose() || record?.status === 'closed';
@@ -1310,6 +1352,9 @@
           </select>
           <input class="input" type="text" placeholder="名稱" value="${escapeHtml(item.name || '')}" data-expense-field="name" aria-label="支出名稱" ${locked ? 'disabled' : ''}>
           <input class="input" type="number" min="0" step="1" inputmode="decimal" placeholder="支出金額" value="${item.amount ?? ''}" data-expense-field="amount" aria-label="支出金額" ${locked ? 'disabled' : ''}>
+          <select class="select" data-expense-field="paymentSource" aria-label="支出付款來源" ${locked ? 'disabled' : ''}>
+            <option value="" ${!item.paymentSource ? 'selected' : ''}>請確認付款來源</option>${['錢櫃現金','LINE Pay','其他'].map(source=>`<option value="${source}" ${item.paymentSource===source?'selected':''}>${source}</option>`).join('')}
+          </select>
           <input class="input expense-note" type="text" placeholder="備註" value="${escapeHtml(item.note || '')}" data-expense-field="note" aria-label="支出備註" ${locked ? 'disabled' : ''}>
           <button class="btn danger expense-remove" type="button" data-expense-action="remove" data-index="${index}" ${locked ? 'disabled' : ''}>移除</button>
         </div>`).join('');
@@ -1347,18 +1392,22 @@
         } else {
           ['cashSales','wasteAmount','settlementNote'].forEach(id => { $('#'+id).value = ''; });
         }
-        settlementExpenseDrafts = Array.isArray(record?.expenses) ? record.expenses.map(item => ({ category: item.category || '其他', name: item.name || '', amount: Number(item.amount) || 0, note: item.note || '' })) : [];
+        settlementExpenseDrafts = Array.isArray(record?.expenses) ? record.expenses.map(item => ({ category: item.category || '其他', name: item.name || '', amount: Number(item.amount) || 0, note: item.note || '', paymentSource: item.paymentSource || '' })) : [];
         settlementExpenseBaseAmount = record?.expenseBaseAmount !== undefined
           ? Number(record.expenseBaseAmount) || 0
           : Array.isArray(record?.expenses) ? 0 : Number(record?.expenseAmount) || 0;
         renderExpenseLedger(record);
-        ['cashSales','wasteAmount','settlementNote'].forEach(id => { $('#'+id).disabled = !canClose() || record?.status === 'closed'; });
+        ['linePaySales','linePayRefund','cashRefund','cashAdded','cashRemoved','countedCash'].forEach(id => { $('#'+id).value = record?.[id] ?? ''; });
+        renderCashReconciliation();
+        ['cashSales','linePaySales','linePayRefund','cashRefund','cashAdded','cashRemoved','countedCash','wasteAmount','settlementNote'].forEach(id => { $('#'+id).disabled = !canClose() || record?.status === 'closed'; });
       }
       function saveSettlement(status) {
         const day = $('#settlementDate').value;
         const old = data.settlements[day] || {};
         const { inventoryCounts, inventory, expenses, expenseAmount } = collectSettlementValues();
-        const changes = { date: day, status, revision: Number(old.revision) || 0, cashSales: Number($('#cashSales').value) || 0, expenseAmount, expenseBaseAmount: settlementExpenseBaseAmount, expenses, wasteAmount: Number($('#wasteAmount').value) || 0, inventoryCounts, inventory, note: $('#settlementNote').value.trim() };
+        let cash;
+        try { cash = collectCashValues(true); if(status === 'closed' && cash.countedCash === '') throw new Error('完成結算前請輸入實盤現金；確認無現金請填0。'); if(expenses.some(e=>!e.paymentSource)) throw new Error('請確認每筆支出的付款來源。'); } catch(error) { return showToast(error.message); }
+        const changes = { ...cash, date: day, status, revision: Number(old.revision) || 0, cashSales: Number($('#cashSales').value) || 0, expenseAmount, expenseBaseAmount: settlementExpenseBaseAmount, expenses, wasteAmount: Number($('#wasteAmount').value) || 0, inventoryCounts, inventory, note: $('#settlementNote').value.trim() };
         if (readOnlyData && !offlineMode) {
           if (!signedInOperator || !operatorCredential) return showToast('請先登入作業帳號');
           $('#saveDraft').disabled = true; $('#closeSettlement').disabled = true;
@@ -1368,7 +1417,7 @@
           }).catch(error => showToast(error.message)).finally(renderSettlement);
           return;
         }
-        data.settlements[day] = { ...old, date: day, status, cashSales: Number($('#cashSales').value) || 0, expenseAmount, expenseBaseAmount: settlementExpenseBaseAmount, expenses, wasteAmount: Number($('#wasteAmount').value) || 0, inventoryCounts, inventory, note: $('#settlementNote').value.trim(), actor: role(), updatedAt: new Date().toISOString(), pendingLocal: !!offlineMode };
+        data.settlements[day] = { ...old, ...cash, date: day, status, cashSales: Number($('#cashSales').value) || 0, expenseAmount, expenseBaseAmount: settlementExpenseBaseAmount, expenses, wasteAmount: Number($('#wasteAmount').value) || 0, inventoryCounts, inventory, note: $('#settlementNote').value.trim(), actor: role(), updatedAt: new Date().toISOString(), pendingLocal: !!offlineMode };
         saveLocal(); renderSettlement(); showToast(status === 'closed' ? '示意結算已完成' : '示意結算草稿已儲存');
       }
       function updateNetworkMode() {
@@ -1621,7 +1670,7 @@
       $('#addExpenseRecord').addEventListener('click', () => {
         const record = data.settlements[$('#settlementDate').value || today];
         if (!canClose() || record?.status === 'closed') return;
-        settlementExpenseDrafts.push({ category:'其他', name:'', amount:'', note:'' });
+        settlementExpenseDrafts.push({ category:'其他', name:'', amount:'', note:'', paymentSource:'錢櫃現金' });
         renderExpenseLedger(record);
         scheduleDraftSave('settlement');
       });
@@ -1632,15 +1681,16 @@
         const item = settlementExpenseDrafts[Number(row?.dataset.expenseIndex)];
         if (!item) return;
         item[field.dataset.expenseField] = field.value;
-        if (field.dataset.expenseField === 'amount') updateExpenseTotal();
+        if (['amount','paymentSource'].includes(field.dataset.expenseField)) updateExpenseTotal();
         scheduleDraftSave('settlement');
       });
       $('#expenseLedgerList').addEventListener('change', event => {
-        const field = event.target.closest('[data-expense-field="category"]');
+        const field = event.target.closest('[data-expense-field]');
         if (!field) return;
         const row = field.closest('[data-expense-index]');
         const item = settlementExpenseDrafts[Number(row?.dataset.expenseIndex)];
-        if (item) item.category = field.value;
+        if (item) item[field.dataset.expenseField] = field.value;
+        updateExpenseTotal();
         scheduleDraftSave('settlement');
       });
       $('#expenseLedgerList').addEventListener('click', event => {
@@ -1677,7 +1727,7 @@
         <label>現場增減量（修正後最終數量）<input id="inv50adjusted" type="number" min="0" step="any" class="border rounded p-2 w-full"></label>
         <label>換算係數（庫存單位／銷售單位）<input id="inv50conversion" type="number" min="0" step="any" class="border rounded p-2 w-full"></label>
         <label>庫存單位<input id="inv50unit" type="text" class="border rounded p-2 w-full"></label></div>
-        <p id="inv50summary" class="text-sm my-3"></p>
+        <p id="inv50conversionNote" class="status-note"></p><p id="inv50summary" class="text-sm my-3"></p>
         <button id="inv50save" class="bg-amber-700 text-white px-4 py-2 rounded">儲存庫存資料</button><p id="inv50message" class="text-sm mt-2"></p>`;
       document.body.appendChild(inventoryV50);
       const inventoryProduct2Fields = {Purchase_Order_Qty:'inv50planned',Retained_Reprocess_Qty:'inv50opening',Actual_Received_Qty:'inv50actual',Adjusted_Final_Qty:'inv50adjusted',Conversion_Factor:'inv50conversion',Inventory_Base_Unit:'inv50unit'};
@@ -1694,10 +1744,14 @@
           document.getElementById(inputId).value = record && (sameDay || ['Conversion_Factor','Inventory_Base_Unit'].includes(key)) ? (record[key]??'') : '';
         });
         document.getElementById('inv50summary').textContent=record && record.Business_Date===day
-          ? `小結1：${record.Supply_Subtotal === '' ? '未設定' : record.Supply_Subtotal}；網購可供應總量：${record.Online_Supply_Total === '' ? '未設定' : record.Online_Supply_Total}；累計網購量：${record.Online_Order_Gross_Qty}；index取消：${record.Index_Cancel_Qty}；operator取消：${record.Operator_Cancel_Qty}；已占用：${record.Online_Occupied_Qty}；剩餘可訂：${record.Online_Available_Qty === '' ? '未設定' : record.Online_Available_Qty}`
+          ? `重量單位小結：${record.Supply_Subtotal === '' ? '未設定' : record.Supply_Subtotal}；網購可供應總量：${record.Online_Supply_Total === '' ? '未設定' : record.Online_Supply_Total}；累計網購量：${record.Online_Order_Gross_Qty}；index取消：${record.Index_Cancel_Qty}；operator取消：${record.Operator_Cancel_Qty}；已占用：${record.Online_Occupied_Qty}；剩餘可訂：${record.Online_Available_Qty === '' ? '未設定' : record.Online_Available_Qty}`
           : '請設定當日供應資料；空白沿用預估，填0表示確認為0。';
+        const per=document.getElementById('inv50conversion').value;
+        const unit=document.getElementById('inv50unit').value.trim();
+        document.getElementById('inv50conversionNote').textContent=per && unit && product?.unit ? `換算單位：${per} ${unit}／${product.unit}` : '請補齊換算係數與單位';
         inventoryProduct2Dirty=false;
       }
+      ['cashSales','linePaySales','linePayRefund','cashRefund','cashAdded','cashRemoved','countedCash'].forEach(id=>$('#'+id).addEventListener('input',renderCashReconciliation));
       ['inv50id','inv50date'].forEach(id=>document.getElementById(id).addEventListener('change',()=>hydrateProduct2Inventory(true)));
       Object.values(inventoryProduct2Fields).forEach(id=>document.getElementById(id).addEventListener('input',()=>{inventoryProduct2Dirty=true;}));
       document.getElementById('inv50save').addEventListener('click',async()=>{
@@ -1708,7 +1762,7 @@
         if(!inventoryProduct2Expected){msg.textContent='請輸入有效商品編號並載入資料';return;}
         const changes={productId:v('inv50id').trim(),Business_Date:v('inv50date'),expected:inventoryProduct2Expected};
         Object.entries(inventoryProduct2Fields).forEach(([key,id])=>{changes[key]=v(id);});
-        if(inventoryProduct2Expected.Business_Date && inventoryProduct2Expected.Business_Date!==changes.Business_Date && !confirm('此商品只保留一個營業日期的供應資料。切換日期會停止舊日期的新訂單，確認繼續？'))return;
+        if(inventoryProduct2Expected.Business_Date && inventoryProduct2Expected.Business_Date!==changes.Business_Date && !confirm('切換日期會將舊日期供應量保存到每日盤點紀錄，並停止舊日期的新訂單，確認繼續？'))return;
         if(button.disabled)return;
         button.disabled=true;
         try{
@@ -1727,4 +1781,5 @@
   </script>
 </body>
 </html>
+
 
