@@ -4283,7 +4283,8 @@ function getOperatorReadSnapshot_() {
     var date = operatorFormatDate_(row.Settlement_Date, "yyyy-MM-dd");
     var productId = String(row.Product_ID || "").trim();
     if (!date || date === "盤點日期" || !productId) return;
-    if (!settlements[date]) settlements[date] = { date: date, status: "draft", inventoryCounts: {} };
+    if (!settlements[date]) settlements[date] = { date: date, status: "draft", inventoryCounts: {}, inventory: {} };
+    if (!settlements[date].inventory) settlements[date].inventory = {};
     settlements[date].inventoryCounts[productId] = Number(row.Counted_Qty) || 0;
     settlements[date].inventory[productId] = {
       sold: Number(row.Sold_Qty) || 0,
@@ -4547,7 +4548,7 @@ function xiakaOperatorProduct_(row,counts){
     quantity:today&&r.Online_Available_Qty!==''?Math.max(0,r.Online_Available_Qty):0,
     stockQty:today?Number(r.Online_Supply_Total)||0:0,reservedQty:today?r.Online_Occupied_Qty:0,
     manualHidden:!xiakaListed_(row),listingStatus:String(row.Status==null?'':row.Status),
-    inventoryManaged:true,inventory:r,rating:String(row.Rating||''),description:String(row.Description||'')};
+    inventoryManaged:true,inventory:r,unit:String(row.Sales_Unit||row.Unit||''),rating:String(row.Rating||''),description:String(row.Description||'')};
 }
 /** Remove only rows of a failed newly-created order while the ScriptLock is held. */
 function xiakaRollbackOrder_(ss,id){

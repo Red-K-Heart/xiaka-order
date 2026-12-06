@@ -85,6 +85,10 @@ test('daily supply archive uses date and header keys and preserves real closing 
  const rows=ctx.operatorReadRows_(ss,'Settlement_Inventory_Counts').filter(x=>x.Product_ID==='P1');
  assert.equal(rows.length,2);assert.equal(rows.find(x=>x.Settlement_Date===day).Counted_Qty,3);assert.equal(rows.find(x=>x.Settlement_Date==='2027-01-01').Actual_Received_Qty,0);
 });
+test('supply-only history loads before opening or settlement exists and exposes sales unit',()=>{
+ ctx.xiakaArchiveInventory_(ss,ctx.xiakaInventorySnapshot_(ss)[0]);
+ const snap=ctx.getOperatorReadSnapshot_();assert.equal(snap.settlements[day].inventory.P1.reserved,0);assert.equal(snap.products[0].unit,'份');
+});
 test('settlement save persists tender totals and expense payment source through real writer',()=>{
  sheets.Daily_Settlements=new Sheet('Daily_Settlements',[['Settlement_Date','Status','Opening_Float','Cash_Sales_Amount','Counted_Cash','Expense_Details_JSON','Revision','Waste_Cost_Manual','Notes','Closed_At','Closed_By'],['營業日期','狀態','備用金','','','',''],[day,'draft',100,0,'','[]',0]]);
  sheets.Expenses=new Sheet('Expenses',[['Expense_ID','Date','Category','Amount','Description','Recorded_By','Status'],['開支編號','日期','類別','金額','說明','人員','狀態']]);
