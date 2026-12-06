@@ -1128,7 +1128,7 @@ function loadProductsFromGas(successCallback, errorCallback) {
       ) {
 
         onProductsLoadError(
-          'Products 分頁無可用商品資料'
+          'product2 分頁無可用商品資料'
         );
 
         return;
@@ -1203,8 +1203,9 @@ function loadProductsFromGas(successCallback, errorCallback) {
             price,
             rating: String(rating ?? '').trim(),
             description: String(description ?? '').trim(),
-            inventoryManaged: lowerKeys['inventory_managed'] === true,
-            availableQty: Number(lowerKeys['online_available_qty'] ?? 0)
+            inventoryManaged: lowerKeys['inventory_managed'] === true || Object.prototype.hasOwnProperty.call(lowerKeys, 'online_available_qty'),
+            availableQty: Math.max(0, Math.floor(Number(lowerKeys['online_available_qty']) || 0)),
+            unit: String(lowerKeys['sales_unit'] || lowerKeys['unit'] || '份')
           };
 
         })
@@ -1415,8 +1416,9 @@ function loadProductsFromGas(successCallback, errorCallback) {
       const updated =
         current + change;
       const selectedProduct = rawProducts.find(p => p.id === id);
+      if (!selectedProduct) return;
       if (selectedProduct?.inventoryManaged && updated > selectedProduct.availableQty) {
-        alert(`此商品目前最多可訂 ${selectedProduct.availableQty} 份，請重新整理確認庫存。`);
+        alert(`此商品目前最多可訂 ${selectedProduct.availableQty} ${selectedProduct.unit}，請重新整理確認庫存。`);
         return;
       }
 
@@ -2221,3 +2223,4 @@ function loadProductsFromGas(successCallback, errorCallback) {
   </script>
 </body>
 </html>
+
