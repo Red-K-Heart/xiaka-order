@@ -26,7 +26,7 @@ function reset(){
  const desc=headers.map(h=>h==='Product_ID'?'品項編號':'');
  const p={Product_ID:'P1',Item_Name:'測試商品',Online_Name:'測試商品',Status:'上架',Price:30,Unit:'份',Business_Date:day,Purchase_Order_Qty:10,Retained_Reprocess_Qty:5,Actual_Received_Qty:'',Adjusted_Final_Qty:'',Conversion_Factor:2,Inventory_Base_Unit:'兩'};
  sheets.product2=new Sheet('product2',[headers,desc,[],headers.map(h=>p[h]??'')]);
- sheets.Settlement_Inventory_Counts=new Sheet('Settlement_Inventory_Counts',[['Settlement_Date','Product_ID','Item_Name','Unit'],['營業日期','商品編號','品名','單位']]);
+ sheets.Settlement_Inventory_Counts=new Sheet('Settlement_Inventory_Counts',[['Settlement_Date','Product_ID','Item_Name','Unit','Incoming_Qty','Opening_Stock_Qty','Counted_Qty','Reorder_Qty'],['營業日期','商品編號','品名','單位']]);
  sheets.Orders=new Sheet('Orders',[orderHeaders,orderHeaders.map(h=>h==='Order_ID'?'訂單編號':'')]);
  sheets.OrderItems=new Sheet('OrderItems',[['Order_ID','Product_ID','Quantity','Is_Gift'],['訂單編號','品項編號','數量','是否贈品']]);
  sheets.Order_Audit_Log=new Sheet('Order_Audit_Log',[auditHeaders]);
@@ -97,6 +97,28 @@ test('settlement save persists tender totals and expense payment source through 
  const saved=ctx.operatorReadRows_(ss,'Daily_Settlements').find(r=>r.Settlement_Date===day);assert.equal(saved.Line_Pay_Sales_Amount,500);assert.equal(saved.Expected_Cash,950);assert.equal(saved.Counted_Cash,950);assert.equal(saved.Sales_Net_Amount,1500);
  assert.equal(ctx.operatorReadRows_(ss,'Expenses').find(r=>r.Amount===50).Payment_Source,'錢櫃現金');
  assert.throws(()=>ctx.operatorWriteSettlement_(ss,{changes:{...changes,revision:1}},manager),/已完成結算/);
+});
+function openingInput(incoming,reserved){const p=ctx.xiakaProductMap_(ss).P1;return {incoming,reserved,quantityUnit:'份',expectedInventory:Object.fromEntries(ctx.XIAKA_PRODUCT2_INPUTS_.map(k=>[k,p[k]??'']))};}
+function openingDaily(){sheets.Daily_Settlements=new Sheet('Daily_Settlements',[['Settlement_Date','Opening_Status','Opening_Float','Weather','Opening_Notes','Opened_At','Opened_By','Updated_At','Updated_By','Revision'],['營業日期']]);}
+test('opening converts sales units and synchronizes product2 plus history with actual zero',()=>{
+ openingDaily();let input=openingInput(8,0);const t=ctx.xiakaProduct2Table_(ss);ctx.operatorWriteCells_(t.sheet,4,t.headers,{Conversion_Factor:0.8});input=openingInput(8,0);
+ const result=ctx.operatorWriteOpening_(ss,{state:'opening',changes:{date:day,status:'completed',inventory:{P1:input},floatAmount:100}},manager);
+ const p=ctx.xiakaInventorySnapshot_(ss)[0];assert.equal(result.product2Synced,1);assert.equal(p.Actual_Received_Qty,6.4);assert.equal(p.Adjusted_Final_Qty,0);assert.equal(p.Online_Supply_Total,8);
+ const row=ctx.operatorReadRows_(ss,'Settlement_Inventory_Counts').find(r=>r.Product_ID==='P1');assert.equal(row.Incoming_Qty,8);assert.equal(row.Actual_Received_Qty,6.4);assert.equal(row.Opening_Stock_Qty,0);
+});
+test('opening blank leaves estimated supply intact while explicit zero overrides',()=>{
+ let plan=ctx.xiakaOpeningSupplyPlan_(ss,day,{P1:openingInput('',0)});ctx.xiakaApplyOpeningSupply_(ss,plan);let p=ctx.xiakaInventorySnapshot_(ss)[0];assert.equal(p.Actual_Received_Qty,'');assert.equal(p.Adjusted_Final_Qty,0);assert.equal(p.Supply_Subtotal,10);
+ plan=ctx.xiakaOpeningSupplyPlan_(ss,day,{P1:openingInput(0,'')});ctx.xiakaApplyOpeningSupply_(ss,plan);p=ctx.xiakaInventorySnapshot_(ss)[0];assert.equal(p.Supply_Subtotal,0);
+});
+test('opening rejects missing conversion and stale inventory before marking opening complete',()=>{
+ openingDaily();const input=openingInput(3,0),t=ctx.xiakaProduct2Table_(ss);ctx.operatorWriteCells_(t.sheet,4,t.headers,{Conversion_Factor:''});
+ assert.throws(()=>ctx.operatorWriteOpening_(ss,{changes:{date:day,status:'completed',inventory:{P1:input}}},manager),/已更新/);assert.equal(sheets.Daily_Settlements.getLastRow(),2);
+ assert.throws(()=>ctx.operatorWriteOpening_(ss,{changes:{date:day,status:'completed',inventory:{P1:openingInput(3,0)}}},manager),/換算係數/);assert.equal(sheets.Daily_Settlements.getLastRow(),2);
+});
+test('opening accepts fractional input and preserves old-day supply snapshot',()=>{
+ const input=openingInput(0.5,1.25);const plan=ctx.xiakaOpeningSupplyPlan_(ss,'2027-01-01',{P1:input});ctx.xiakaApplyOpeningSupply_(ss,plan);
+ const r=ctx.xiakaProductMap_(ss).P1;assert.equal(r.Actual_Received_Qty,1);assert.equal(r.Adjusted_Final_Qty,2.5);assert.equal(r.Business_Date,'2027-01-01');
+ const history=ctx.operatorReadRows_(ss,'Settlement_Inventory_Counts').filter(r=>r.Product_ID==='P1');assert.equal(history.length,2);assert.equal(history.find(r=>r.Settlement_Date===day).Supply_Subtotal,15);
 });
 for(const file of ['index.html','operator.html']){const html=fs.readFileSync(codeDir+'/'+file,'utf8');let scripts=0;for(const m of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)){if(m[1].trim()){new vm.Script(m[1],{filename:file});scripts++;}}console.log('PASS '+file+' inline syntax: '+scripts+' blocks');}
 console.log('Passed '+passes+' behavioral scenarios and both front-end syntax checks.');

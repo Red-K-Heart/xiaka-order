@@ -3932,15 +3932,15 @@ function operatorInventoryRows_(ss, date, inventory, mode, actor) {
   Object.keys(inventory || {}).forEach(function (productId) {
     var item = inventory[productId] || {};
     [item.incoming, item.reserved, item.orderPrep].forEach(function (quantity) {
-      if (quantity !== undefined && quantity !== null && quantity !== "" && (!Number.isInteger(Number(quantity)) || Number(quantity) < 0)) throw new Error("商品盤點與備貨數量必須是非負整數。");
+      if (!xiakaBlank_(quantity) && (!isFinite(Number(quantity)) || Number(quantity) < 0 || (mode!=="opening" && !Number.isInteger(Number(quantity))))) throw new Error("商品數量無效；開店數量可填非負小數。");
     });
     var product = operatorFindRow_(productTable, function (row) { return String(row.Product_ID || "") === productId; });
     if (!product) throw new Error("找不到商品編號：" + productId);
     var found = operatorFindRow_(table, function (row) { return operatorFormatDate_(row.Settlement_Date, "yyyy-MM-dd") === date && String(row.Product_ID || "") === productId; });
     var values = { Settlement_Date: date, Product_ID: productId };
     if (mode === "opening") {
-      values.Incoming_Qty = Math.max(0, Number(item.incoming) || 0);
-      values.Opening_Stock_Qty = Math.max(0, Number(item.reserved) || 0);
+      values.Incoming_Qty = xiakaBlank_(item.incoming)?"":xiakaNum_(item.incoming,"進貨數量");
+      values.Opening_Stock_Qty = xiakaBlank_(item.reserved)?"":xiakaNum_(item.reserved,"保留數量");
     } else {
       values.Counted_Qty = Math.max(0, Number(item.reserved) || 0);
       values.Reorder_Qty = Math.max(0, Number(item.orderPrep) || 0);
@@ -4012,6 +4012,7 @@ function operatorWriteOpening_(ss, payload, actor) {
       if (currentStatus !== nextStatus) productStatusUpdates.push({ id: String(productId), rowNumber: product.rowNumber, currentStatus: currentStatus, nextStatus: nextStatus });
     });
   }
+  var supplyPlan=xiakaOpeningSupplyPlan_(ss,date,c.inventory||{});
   var values = { Settlement_Date: date, Opening_Status: c.status, Opening_Float: Math.max(0, Number(c.floatAmount) || 0), Weather: String(c.weather || ""), Opening_Notes: String(c.note || ""), Updated_At: new Date(), Updated_By: actor.name || actor.email, Revision: revision + 1 };
   if (c.status === "completed" && !wasCompleted) { values.Opened_At = new Date(); values.Opened_By = actor.name || actor.email; }
   if (found) operatorWriteCells_(table.sheet, found.rowNumber, table.headers, values);
@@ -4020,6 +4021,7 @@ function operatorWriteOpening_(ss, payload, actor) {
     operatorWriteCells_(table.sheet, openingRow, table.headers, values);
   }
   operatorInventoryRows_(ss, date, c.inventory, "opening", actor);
+  xiakaApplyOpeningSupply_(ss,supplyPlan);
   if (productStatusUpdates.length) {
     productStatusUpdates.forEach(function (item) {
       operatorWriteCells_(productStatusTable.sheet, item.rowNumber, productStatusTable.headers, { Status: item.nextStatus });
@@ -4031,8 +4033,8 @@ function operatorWriteOpening_(ss, payload, actor) {
       if (savedStatus !== item.nextStatus) throw new Error("商品狀態寫入後核對失敗：" + item.id);
     });
   }
-  operatorAudit_(ss, "SETTLEMENT-" + date, editingCompleted ? "editCompletedOpening" : "saveOpening", { status: openingStatus, revision: revision }, { status: c.status, floatAmount: values.Opening_Float, weather: values.Weather, inventory: c.inventory || {} }, actor, payload.state);
-  return { success: true };
+  operatorAudit_(ss, "SETTLEMENT-" + date, editingCompleted ? "editCompletedOpening" : "saveOpening", { status: openingStatus, revision: revision }, { status: c.status, floatAmount: values.Opening_Float, weather: values.Weather, inventory: c.inventory || {}, product2Synced:supplyPlan.length }, actor, payload.state);
+  return { success: true, product2Synced:supplyPlan.length };
 }
 
 function operatorWriteSettlement_(ss, payload, actor) {
@@ -4293,8 +4295,8 @@ function getOperatorReadSnapshot_() {
       orderPrep: Number(row.Reorder_Qty) || 0
     };
     if (openings[date]) openings[date].inventory[productId] = {
-      incoming: Number(row.Incoming_Qty) || 0,
-      reserved: Number(row.Opening_Stock_Qty) || 0,
+      incoming: xiakaBlank_(row.Incoming_Qty)?"":Number(row.Incoming_Qty),
+      reserved: xiakaBlank_(row.Opening_Stock_Qty)?"":Number(row.Opening_Stock_Qty),
       ordered: Number(row.Reserved_Qty) || 0
     };
   });
@@ -4587,4 +4589,44 @@ function xiakaArchiveInventory_(ss,r) {
   if(!found){values.Item_Name=r.Item_Name||'';values.Unit=r.Inventory_Base_Unit||'';}
   var rowNumber=found?found.rowNumber:operatorFirstEmptyDataRow_(t.sheet,t.headers,'Settlement_Date',3);
   operatorWriteCells_(t.sheet,rowNumber,t.headers,values);
+}
+
+/** v62: opening quantities use displayed sales units, converted once into product2 base units. */
+function xiakaOpeningSupplyPlan_(ss,date,inventory) {
+  var t=xiakaProduct2Table_(ss), counts=xiakaOrderCounts_(ss),plan=[];
+  Object.keys(inventory).forEach(function(id){
+    var input=inventory[id]||{}, found=operatorFindProductRow_(t,id);
+    if(!found)throw new Error('找不到商品：'+id);
+    if(xiakaBlank_(input.incoming)&&xiakaBlank_(input.reserved))return;
+    if(!input.expectedInventory)throw new Error('請重新整理新版 operator 後再儲存；尚未同步 product2。');
+    XIAKA_PRODUCT2_INPUTS_.forEach(function(k){
+      var current=k==='Business_Date'?operatorFormatDate_(found.row[k],'yyyy-MM-dd').slice(0,10):found.row[k];
+      if(String(xiakaBlank_(current)?'':current)!==String(xiakaBlank_(input.expectedInventory[k])?'':input.expectedInventory[k]))throw new Error('商品 '+id+' 供應資料已更新，請重新載入再儲存。');
+    });
+    var salesUnit=String(found.row.Sales_Unit||found.row.Unit||'').trim();
+    if(input.quantityUnit!==salesUnit)throw new Error('商品 '+id+' 輸入單位已變更，請重新載入。');
+    var per=xiakaNum_(found.row.Conversion_Factor,'換算係數'),base=String(found.row.Inventory_Base_Unit||'').trim();
+    var positive=[input.incoming,input.reserved].some(function(v){return !xiakaBlank_(v)&&xiakaNum_(v,'開店數量')>0;});
+    if(positive&&(!base||per<=0))throw new Error('商品 '+id+' 缺少有效換算係數或庫存單位；未寫入開店資料，請先補齊。');
+    var r=Object.assign({},found.row,{Business_Date:date}), values={Business_Date:date};
+    if(operatorFormatDate_(found.row.Business_Date,'yyyy-MM-dd').slice(0,10)!==date){
+      ['Actual_Received_Qty','Adjusted_Final_Qty'].forEach(function(k){r[k]='';values[k]='';});
+    }
+    [['incoming','Actual_Received_Qty'],['reserved','Adjusted_Final_Qty']].forEach(function(pair){
+      if(xiakaBlank_(input[pair[0]]))return;
+      var q=xiakaNum_(input[pair[0]],'開店數量');
+      values[pair[1]]=Number((q*per).toFixed(10));r[pair[1]]=values[pair[1]];
+    });
+    r=xiakaWithCounts_(r,counts);XIAKA_PRODUCT2_CALC_.forEach(function(k){values[k]=r[k];});
+    plan.push({table:t,rowNumber:found.rowNumber,before:found.row,record:r,values:values});
+  });return plan;
+}
+function xiakaApplyOpeningSupply_(ss,plan) {
+  var counts=xiakaOrderCounts_(ss);
+  plan.forEach(function(item){
+    var oldDate=operatorFormatDate_(item.before.Business_Date,'yyyy-MM-dd').slice(0,10);
+    if(/^\d{4}-\d{2}-\d{2}$/.test(oldDate))xiakaArchiveInventory_(ss,xiakaWithCounts_(item.before,counts));
+    operatorWriteCells_(item.table.sheet,item.rowNumber,item.table.headers,item.values);
+    xiakaArchiveInventory_(ss,item.record);
+  });
 }
