@@ -3691,8 +3691,8 @@ function operatorApplyWrite_(payload, actor) {
   var changes = payload.changes || {};
   var admin = actor.role === "系統管理員";
   var manager = admin || actor.role === "店長";
-  if (["updateBusinessSettings", "updateProductStatus", "updateOrderDetails", "saveOpening", "saveSettlement", "reopenSettlement", "updateInventoryDaily"].indexOf(action) >= 0 && !manager) throw new Error("此操作需要店長或系統管理員權限。");
-  if (["updateOrderStatus", "updateBusinessSettings", "updateProductStatus", "updateOrderDetails", "saveOpening", "saveSettlement", "reopenSettlement", "createOnsiteOrder", "updateInventoryDaily"].indexOf(action) < 0) throw new Error("不支援的寫入操作。");
+  if (["updateBusinessSettings", "updateProductStatus", "updateOrderDetails", "saveOpening", "saveSettlement", "reopenSettlement", "saveFinancialSettlement", "reopenFinancialSettlement", "updateInventoryDaily"].indexOf(action) >= 0 && !manager) throw new Error("此操作需要店長或系統管理員權限。");
+  if (["updateOrderStatus", "updateBusinessSettings", "updateProductStatus", "updateOrderDetails", "saveOpening", "saveSettlement", "reopenSettlement", "saveFinancialSettlement", "reopenFinancialSettlement", "createOnsiteOrder", "updateInventoryDaily"].indexOf(action) < 0) throw new Error("不支援的寫入操作。");
   var result;
   if (action === "updateOrderStatus" || action === "updateOrderDetails") result = operatorWriteOrder_(ss, payload, actor, action);
   else if (action === "updateBusinessSettings") result = operatorWriteSettings_(ss, payload, actor);
@@ -3701,6 +3701,8 @@ function operatorApplyWrite_(payload, actor) {
   else if (action === "saveOpening") result = operatorWriteOpening_(ss, payload, actor);
   else if (action === "saveSettlement") result = operatorWriteSettlement_(ss, payload, actor);
   else if (action === "reopenSettlement") result = operatorReopenSettlement_(ss, payload, actor);
+  else if (action === "saveFinancialSettlement") result = operatorWriteFinancialSettlement_(ss, payload, actor);
+  else if (action === "reopenFinancialSettlement") result = operatorReopenFinancialSettlement_(ss, payload, actor);
   else result = operatorCreateOnsiteOrder_(ss, payload, actor);
   return result;
 }
@@ -3947,7 +3949,7 @@ function operatorWriteProductStatus_(ss, payload, actor) {
 }
 
 function operatorDailyRecord_(ss, date) {
-  var table = operatorEnsureHeaders_(ss, "Daily_Settlements", ["Settlement_Date", "Opening_Status", "Expense_Details_JSON", "Updated_At", "Updated_By", "Revision"].concat(XIAKA_CASH_HEADERS_));
+  var table = operatorEnsureHeaders_(ss, "Daily_Settlements", ["Settlement_Date", "Status", "Opening_Float", "Waste_Cost_Manual", "Notes", "Closed_At", "Closed_By", "Reopened_At", "Reopened_By", "Cash_Sales_Amount", "Counted_Cash", "Opening_Status", "Expense_Details_JSON", "Updated_At", "Updated_By", "Revision", "Inventory_Notes", "Finance_Status", "Finance_Revision", "Finance_Updated_At", "Finance_Updated_By", "Finance_Closed_At", "Finance_Closed_By"].concat(XIAKA_CASH_HEADERS_));
   var found = operatorFindRow_(table, function (row) { return operatorFormatDate_(row.Settlement_Date, "yyyy-MM-dd") === date; });
   return { table: table, found: found };
 }
@@ -3981,30 +3983,44 @@ function operatorInventoryRows_(ss, date, inventory, mode, actor) {
   });
 }
 
-function operatorWriteExpenseRecords_(ss, date, expenses, actor) {
-  var table = operatorEnsureHeaders_(ss, "Expenses", ["Expense_ID", "Date", "Category", "Amount", "Description", "Recorded_By", "Status", "Payment_Source"]);
-  var prefix = "OPR-" + date.replace(/-/g, "") + "-";
-  var existing = {};
-  table.rows.forEach(function (row, index) {
-    var id = String(row.Expense_ID || "");
-    if (id.indexOf(prefix) === 0) existing[id] = index + 2;
+function xiakaDateMillis_(value) {
+  var text=String(value||'');
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(text))throw new Error('攤分日期格式無效。');
+  var stamp=Date.parse(text+'T00:00:00Z');
+  if(!isFinite(stamp)||new Date(stamp).toISOString().slice(0,10)!==text)throw new Error('攤分日期不存在。');
+  return stamp;
+}
+function xiakaExpenseAllocation_(item,date) {
+  var start=String(item.allocationStart||date),end=String(item.allocationEnd||start);
+  var first=xiakaDateMillis_(start),last=xiakaDateMillis_(end),days=(last-first)/86400000+1;
+  if(days<1||days>366)throw new Error('攤分日期需依先後順序，最多 366 天。');
+  var amount=Number(item.amount);
+  if(!isFinite(amount)||amount<0||!Number.isSafeInteger(Math.round(amount*100))||Math.abs(amount*100-Math.round(amount*100))>1e-6)throw new Error('支出金額須為非負數，最多兩位小數。');
+  var cents=Math.round(amount*100),base=Math.floor(cents/days),rows=[];
+  for(var i=0;i<days;i++)rows.push({date:new Date(first+i*86400000).toISOString().slice(0,10),amount:(i===days-1?cents-base*(days-1):base)/100});
+  return {start:start,end:end,days:days,rows:rows};
+}
+/** Patch only one owned expense row; preserve other columns and native formulas. */
+function xiakaPatchExpenseRow_(sheet,rowNumber,headers,values) {
+  var range=sheet.getRange(rowNumber,1,1,headers.length),row=range.getValues()[0],formulas=range.getFormulas()[0];
+  headers.forEach(function(header,i){if(formulas[i])row[i]=formulas[i];if(Object.prototype.hasOwnProperty.call(values,header))row[i]=values[header];});
+  range.setValues([row]);
+}
+function operatorWriteExpenseRecords_(ss,date,expenses,actor) {
+  var plans=(expenses||[]).map(function(item){return {item:item,allocation:xiakaExpenseAllocation_(item,date)};});
+  var table=operatorEnsureHeaders_(ss,'Expenses',['Expense_ID','Date','Category','Amount','Description','Recorded_By','Status','Payment_Source','Payment_Date','Source_Expense_ID','Allocation_Start_Date','Allocation_End_Date']);
+  var prefix='OPR-'+date.replace(/-/g,'')+'-',existing={},active={},append=[];
+  table.rows.forEach(function(row,index){var id=String(row.Expense_ID||'');if(id.indexOf(prefix)===0){if(existing[id])throw new Error('支出明細編號重複，請先核對。');existing[id]=table.rowNumbers[index];}});
+  plans.forEach(function(plan,index){
+    var item=plan.item,allocation=plan.allocation,source=prefix+('000'+(index+1)).slice(-3);
+    allocation.rows.forEach(function(part){
+      var id=allocation.days===1?source:source+'-'+part.date.replace(/-/g,'');active[id]=true;
+      var values={Expense_ID:id,Date:part.date,Category:String(item.category||'其他'),Amount:part.amount,Description:[String(item.name||''),String(item.note||'')].filter(Boolean).join('｜'),Recorded_By:actor.name||actor.email,Status:'啟用',Payment_Source:item.paymentSource,Payment_Date:date,Source_Expense_ID:source,Allocation_Start_Date:allocation.start,Allocation_End_Date:allocation.end};
+      if(existing[id])xiakaPatchExpenseRow_(table.sheet,existing[id],table.headers,values);else append.push(table.headers.map(function(h){return Object.prototype.hasOwnProperty.call(values,h)?values[h]:'';}));
+    });
   });
-  var activeIds = {};
-  (expenses || []).forEach(function (item, index) {
-    var id = prefix + ("000" + (index + 1)).slice(-3);
-    activeIds[id] = true;
-    var values = {
-      Expense_ID: id, Date: date, Category: String(item.category || "其他"),
-      Amount: Math.max(0, Number(item.amount) || 0),
-      Description: [String(item.name || "").trim(), String(item.note || "").trim()].filter(Boolean).join("｜"),
-      Recorded_By: actor.name || actor.email, Status: "啟用", Payment_Source: item.paymentSource
-    };
-    if (existing[id]) operatorWriteCells_(table.sheet, existing[id], table.headers, values);
-    else operatorAppendRow_(table.sheet, table.headers, values);
-  });
-  Object.keys(existing).forEach(function (id) {
-    if (!activeIds[id]) operatorWriteCells_(table.sheet, existing[id], table.headers, { Amount: 0, Status: "已移除" });
-  });
+  Object.keys(existing).forEach(function(id){if(!active[id])xiakaPatchExpenseRow_(table.sheet,existing[id],table.headers,{Amount:0,Status:'已移除'});});
+  if(append.length){var start=table.sheet.getLastRow()+1,last=start+append.length-1;if(last>table.sheet.getMaxRows())table.sheet.insertRowsAfter(table.sheet.getMaxRows(),last-table.sheet.getMaxRows());table.sheet.getRange(start,1,append.length,table.headers.length).setValues(append);}
 }
 
 function operatorWriteOpening_(ss, payload, actor) {
@@ -4063,38 +4079,58 @@ function operatorWriteOpening_(ss, payload, actor) {
   return { success: true, product2Synced:supplyPlan.length };
 }
 
-function operatorWriteSettlement_(ss, payload, actor) {
-  var c = payload.changes || {};
-  var date = String(c.date || "");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || ["draft", "closed"].indexOf(c.status) < 0) throw new Error("結算日期或狀態無效。");
-  var record = operatorDailyRecord_(ss, date), table = record.table, found = record.found;
-  var revision = found ? Number(found.row.Revision) || 0 : 0;
-  if (Number(c.revision || 0) !== revision) throw new Error("結算資料已被其他人更新，請重新載入後核對。");
-  var currentSettlementStatus = found ? String(found.row.Status || "").trim() : "";
-  if (found && (currentSettlementStatus.toLowerCase() === "closed" || currentSettlementStatus.indexOf("已結算") >= 0 || currentSettlementStatus === "完成")) throw new Error("已完成結算，請先由店長或系統管理員重開。");
-  var expenses = Array.isArray(c.expenses) ? c.expenses.map(function (item) {
-    var amount = Number(item.amount) || 0;
-    if (!isFinite(amount) || amount < 0) throw new Error("支出金額無效。");
-    var source = String(item.paymentSource || "");
-    if (["錢櫃現金", "LINE Pay", "其他"].indexOf(source) < 0) throw new Error("請確認每筆支出的付款來源。");
-    return { category: String(item.category || "其他"), name: String(item.name || ""), amount: amount, note: String(item.note || ""), paymentSource: source };
-  }) : [];
-  var expenseTotal = expenses.reduce(function (sum, item) { return sum + item.amount; }, 0) + Math.max(0, Number(c.expenseBaseAmount) || 0);
-  var cash = xiakaSettlementCash_(c, expenses, found ? found.row.Opening_Float : 0);
-  // Expense_Total 與 Waste_Cost_Total 是 Daily_Settlements 的公式欄，分別由 Expenses、Waste_Log 明細計算；不可用 GAS 覆寫公式。
-  var values = { Settlement_Date: date, Status: c.status, Cash_Sales_Amount: Math.max(0, Number(c.cashSales) || 0), Waste_Cost_Manual: Math.max(0, Number(c.wasteAmount) || 0), Notes: String(c.note || ""), Expense_Details_JSON: JSON.stringify(expenses), Updated_At: new Date(), Updated_By: actor.name || actor.email, Revision: revision + 1 };
-  Object.keys(cash).forEach(function(k) { values[k] = cash[k]; });
-  if (c.status === "closed") { values.Closed_At = new Date(); values.Closed_By = actor.name || actor.email; }
-  if (found) operatorWriteCells_(table.sheet, found.rowNumber, table.headers, values);
-  else {
-    var settlementRow = operatorFirstEmptyDataRow_(table.sheet, table.headers, "Settlement_Date", 3);
-    operatorWriteCells_(table.sheet, settlementRow, table.headers, values);
-  }
-  operatorInventoryRows_(ss, date, c.inventory, "settlement", actor);
+function operatorWriteSettlement_(ss,payload,actor) {
+  var c=payload.changes||{},date=String(c.date||'');
+  if(c.scope!=='inventory')throw new Error('請重新載入新版 operator，商品盤點與收支帳需分開儲存。');
+  xiakaDateMillis_(date);
+  if(['draft','closed'].indexOf(c.status)<0)throw new Error('盤點狀態無效。');
+  var record=operatorDailyRecord_(ss,date),table=record.table,found=record.found,revision=found?Number(found.row.Revision)||0:0;
+  if(Number(c.revision||0)!==revision)throw new Error('盤點資料已被其他人更新，請重新載入。');
+  if(found&&/^(closed|已結算|完成)$/i.test(String(found.row.Status||'').trim()))throw new Error('商品盤點已結算，請先重開。');
+  var values={Settlement_Date:date,Status:c.status,Waste_Cost_Manual:xiakaNum_(c.wasteAmount,'報廢成本'),Inventory_Notes:String(c.note||''),Updated_At:new Date(),Updated_By:actor.name||actor.email,Revision:revision+1};
+  if(!found||!found.row.Finance_Status)values.Finance_Status=xiakaFinanceStatus_(found?found.row:{});
+  if(c.status==='closed'){values.Closed_At=new Date();values.Closed_By=actor.name||actor.email;}
+  operatorInventoryRows_(ss,date,c.inventory,'settlement',actor);
   xiakaInventorySnapshot_(ss).forEach(function(r){if(r.Business_Date===date)xiakaArchiveInventory_(ss,r);});
-  operatorWriteExpenseRecords_(ss, date, expenses, actor);
-  operatorAudit_(ss, "SETTLEMENT-" + date, "saveSettlement", { revision: revision }, { status: c.status, cashSales: values.Cash_Sales_Amount, cash: cash, expenseTotal: expenseTotal, inventory: c.inventory || {}, expenses: expenses.map(function (item) { return { category: item.category, name: item.name, amount: item.amount }; }) }, actor, payload.state);
-  return { success: true, revision: revision + 1 };
+  var rowNumber=found?found.rowNumber:operatorFirstEmptyDataRow_(table.sheet,table.headers,'Settlement_Date',3);
+  operatorWriteCells_(table.sheet,rowNumber,table.headers,values);
+  operatorAudit_(ss,'SETTLEMENT-'+date,'saveSettlement',{revision:revision},{status:c.status,inventory:c.inventory||{},wasteAmount:values.Waste_Cost_Manual},actor,payload.state);
+  return {success:true,revision:revision+1};
+}
+function xiakaFinanceStatus_(row) {
+  return String(row.Finance_Status||(/^(closed|已結算|完成)$/i.test(String(row.Status||'').trim())?'closed':'draft'));
+}
+function operatorWriteFinancialSettlement_(ss,payload,actor) {
+  var c=payload.changes||{},date=String(c.date||'');xiakaDateMillis_(date);
+  if(['draft','closed'].indexOf(c.status)<0)throw new Error('收支帳狀態無效。');
+  var record=operatorDailyRecord_(ss,date),table=record.table,found=record.found,row=found?found.row:{},revision=Number(row.Finance_Revision)||0;
+  if(Number(c.financeRevision||0)!==revision)throw new Error('收支帳已被其他人更新，請重新載入。');
+  if(xiakaFinanceStatus_(row)==='closed')throw new Error('收支帳已結算，請先重開收支帳。');
+  if(!Array.isArray(c.expenses)||c.expenses.length>300)throw new Error('支出明細無效。');
+  var expenses=c.expenses.map(function(item){
+    var allocation=xiakaExpenseAllocation_(item,date),source=String(item.paymentSource||'');
+    if(['錢櫃現金','LINE Pay','其他'].indexOf(source)<0)throw new Error('請確認每筆支出的付款來源。');
+    return {category:String(item.category||'其他'),name:String(item.name||''),amount:Number(item.amount),note:String(item.note||''),paymentSource:source,allocationStart:allocation.start,allocationEnd:allocation.end};
+  });
+  var cash=xiakaSettlementCash_(Object.assign({},c,{cashAdded:Number(row.Cash_Added_Amount)||0}),expenses,row.Opening_Float||0);
+  var values={Settlement_Date:date,Expense_Details_JSON:JSON.stringify(expenses),Notes:String(c.note||''),Finance_Status:c.status,Finance_Revision:revision+1,Finance_Updated_At:new Date(),Finance_Updated_By:actor.name||actor.email};
+  Object.keys(cash).forEach(function(k){values[k]=cash[k];});
+  if(c.status==='closed'){values.Finance_Closed_At=new Date();values.Finance_Closed_By=actor.name||actor.email;}
+  operatorWriteExpenseRecords_(ss,date,expenses,actor);
+  var rowNumber=found?found.rowNumber:operatorFirstEmptyDataRow_(table.sheet,table.headers,'Settlement_Date',3);
+  operatorWriteCells_(table.sheet,rowNumber,table.headers,values);
+  operatorAudit_(ss,'FINANCE-'+date,'saveFinancialSettlement',{revision:revision},{status:c.status,cash:cash,expenses:expenses},actor,payload.state);
+  return {success:true,financeRevision:revision+1};
+}
+function operatorReopenFinancialSettlement_(ss,payload,actor) {
+  var c=payload.changes||{},date=String(c.date||'');xiakaDateMillis_(date);
+  var record=operatorDailyRecord_(ss,date),found=record.found;
+  if(!found||xiakaFinanceStatus_(found.row)!=='closed')throw new Error('收支帳尚未完成結算。');
+  var revision=Number(found.row.Finance_Revision)||0;
+  if(Number(c.financeRevision||0)!==revision)throw new Error('收支帳已更新，請重新載入。');
+  operatorWriteCells_(record.table.sheet,found.rowNumber,record.table.headers,{Finance_Status:'reopened',Finance_Revision:revision+1,Finance_Updated_At:new Date(),Finance_Updated_By:actor.name||actor.email});
+  operatorAudit_(ss,'FINANCE-'+date,'reopenFinancialSettlement',{revision:revision},{status:'reopened'},actor,payload.state);
+  return {success:true,financeRevision:revision+1};
 }
 
 function operatorReopenSettlement_(ss, payload, actor) {
@@ -4103,7 +4139,7 @@ function operatorReopenSettlement_(ss, payload, actor) {
   if (!found || !(currentStatus.toLowerCase() === "closed" || currentStatus.indexOf("已結算") >= 0 || currentStatus === "完成")) throw new Error("找不到已完成的結算資料。");
   var revision = Number(found.row.Revision) || 0;
   if (Number((payload.changes || {}).revision || 0) !== revision) throw new Error("結算資料已被其他人更新，請重新載入。");
-  operatorWriteCells_(record.table.sheet, found.rowNumber, record.table.headers, { Status: "reopened", Reopened_At: new Date(), Reopened_By: actor.name || actor.email, Updated_At: new Date(), Updated_By: actor.name || actor.email, Revision: revision + 1 });
+  operatorWriteCells_(record.table.sheet, found.rowNumber, record.table.headers, { Finance_Status: xiakaFinanceStatus_(found.row), Status: "reopened", Reopened_At: new Date(), Reopened_By: actor.name || actor.email, Updated_At: new Date(), Updated_By: actor.name || actor.email, Revision: revision + 1 });
   operatorAudit_(ss, "SETTLEMENT-" + date, "reopenSettlement", { status: "closed" }, { status: "reopened" }, actor, payload.state);
   return { success: true, revision: revision + 1 };
 }
@@ -4294,6 +4330,8 @@ function getOperatorReadSnapshot_() {
     };
   }).filter(function (row) { return !!row; });
 
+  var allocatedCostsByDate={};
+  operatorReadRows_(ss,"Expenses").forEach(function(e){if(e.Source_Expense_ID){var key=operatorFormatDate_(e.Date,"yyyy-MM-dd");allocatedCostsByDate[key]=(allocatedCostsByDate[key]||0)+(Number(e.Amount)||0);}});
   var settlements = {};
   var openings = {};
   operatorReadRows_(ss, "Daily_Settlements").forEach(function (row) {
@@ -4319,10 +4357,16 @@ function getOperatorReadSnapshot_() {
       cashDrawerExpense: xiakaBlank_(row.Cash_Drawer_Expense_Amount) ? "" : Number(row.Cash_Drawer_Expense_Amount),
       expectedCash: xiakaBlank_(row.Expected_Cash) ? "" : Number(row.Expected_Cash),
       salesNet: xiakaBlank_(row.Sales_Net_Amount) ? "" : Number(row.Sales_Net_Amount),
-      note: String(row.Notes || ""),
-      expenseBaseAmount: String(row.Expense_Details_JSON || "").trim() ? 0 : Number(row.Expense_Total) || 0,
+      note: String(!row.Finance_Status && !row.Inventory_Notes ? row.Notes || "" : row.Inventory_Notes || ""),
+      financeNote: String(row.Notes || ""),
+      financeStatus: xiakaFinanceStatus_(row),
+      financeRevision: Number(row.Finance_Revision) || 0,
+      financeUpdatedAt: operatorFormatDate_(row.Finance_Updated_At || row.Updated_At, "yyyy-MM-dd HH:mm"),
+      financeActor: String(row.Finance_Updated_By || row.Updated_By || ""),
+      expenseBaseAmount: String(row.Expense_Details_JSON || "").trim() ? 0 : Math.max(0,(Number(row.Expense_Total)||0)-(allocatedCostsByDate[date]||0)),
       expenses: (function () { try { return JSON.parse(String(row.Expense_Details_JSON || "[]")); } catch (_) { return []; } })(),
-      expenseAmount: Number(row.Expense_Total) || 0,
+      allocatedExpenseAmount: Number(row.Expense_Total) || 0,
+      expenseAmount: (function(){try{return JSON.parse(String(row.Expense_Details_JSON||"[]")).reduce(function(sum,item){return sum+(Number(item.amount)||0);},0);}catch(_){return Number(row.Expense_Total)||0;}})(),
       revision: Number(row.Revision) || 0,
       updatedAt: operatorFormatDate_(row.Updated_At || row.Closed_At || row.Created_At, "yyyy-MM-dd HH:mm"),
       actor: String(row.Updated_By || row.Closed_By || row.Created_By || ""),
@@ -4709,6 +4753,7 @@ function xiakaApplyOpeningSupply_(ss,plan) {
     xiakaArchiveInventory_(ss,item.record);
   });
 }
+
 
 
 
