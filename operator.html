@@ -641,7 +641,7 @@
         });
         let postTimer;
         try {
-          await Promise.race([post, new Promise((_, reject) => { postTimer = setTimeout(() => reject(new Error('GAS 請求逾時')), 30000); })]);
+          await Promise.race([post, new Promise((_, reject) => { postTimer = setTimeout(() => reject(new Error('GAS 請求逾時，請先重新讀取確認是否已寫入')), flag==='operatorWrite'?60000:30000); })]);
         } finally { clearTimeout(postTimer); }
         const postDone=performance.now();
         const deadline = Date.now() + 30000;
