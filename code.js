@@ -3754,12 +3754,10 @@ function operatorFindProductRow_(table,productId){
   return matches[0]||null;
 }
 
-function operatorWriteCells_(sheet, rowNumber, headers, values) {
-  Object.keys(values).forEach(function (key) {
-    var index = headers.indexOf(key);
-    if (index < 0) throw new Error("缺少必要欄位：" + key);
-    sheet.getRange(rowNumber, index + 1).setValue(values[key]);
-  });
+function operatorWriteCells_(sheet,rowNumber,headers,values) {
+  var entries=Object.keys(values).map(function(key){var index=headers.indexOf(key);if(index<0)throw new Error("缺少必要欄位："+key);return {index:index,value:values[key]};}).sort(function(a,b){return a.index-b.index;});
+  // Write only owned columns in contiguous runs; leave formula and unrelated cells untouched.
+  for(var i=0;i<entries.length;){var start=entries[i].index,cells=[entries[i].value];i++;while(i<entries.length&&entries[i].index===start+cells.length){cells.push(entries[i].value);i++;}sheet.getRange(rowNumber,start+1,1,cells.length).setValues([cells]);}
 }
 
 function operatorFirstEmptyDataRow_(sheet, headers, keyHeader, firstDataRow) {
@@ -3959,6 +3957,7 @@ function operatorInventoryRows_(ss, date, inventory, mode, actor) {
   var productTable = operatorTable_(ss, "product2", ["Product_ID"]);
   Object.keys(inventory || {}).forEach(function (productId) {
     var item = inventory[productId] || {};
+    if(mode==="opening"&&xiakaBlank_(item.incoming)&&xiakaBlank_(item.reserved))return;
     [item.incoming, item.reserved, item.orderPrep].forEach(function (quantity) {
       if (!xiakaBlank_(quantity) && (!isFinite(Number(quantity)) || Number(quantity) < 0 || (mode!=="opening" && !Number.isInteger(Number(quantity))))) throw new Error("商品數量無效；開店數量可填非負小數。");
     });
