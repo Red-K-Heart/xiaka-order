@@ -1322,7 +1322,7 @@
           }).join('')}</div></div>`
           : '<div class="empty">目前沒有商品資料</div>';
         ['openingFloat','openingWeather','openingNote'].forEach(id => { $('#'+id).disabled = locked; });
-        $('#openingDate').disabled = locked || completed;
+        $('#openingDate').disabled = !canClose();
         $('#saveOpeningDraft').hidden = completed && !openingEditMode;
         $('#saveOpeningDraft').textContent = editingCompleted ? '儲存修改' : '儲存草稿';
         $('#saveOpeningDraft').disabled = locked;
@@ -1493,6 +1493,11 @@
             }
             for(const [id,input] of Object.entries(inventory)) {
               if(input.incoming==='' && input.reserved==='')continue;
+              if(day<actualTaipeiDay()) {
+                const saved=data.openings[day]?.inventory?.[id];
+                for(const key of ['incoming','reserved'])if(input[key]!==''&&(!saved||Number(saved[key])!==Number(input[key])))throw new Error(`商品 ${id} 歷史貨量讀回不一致，請重新載入核對。`);
+                continue;
+              }
               const product=(readOnlyData.products||[]).find(p=>p.id===id), r=product?.inventory;
               if(!r || r.Business_Date!==day)throw new Error(`商品 ${id} 尚未確認同步 product2，請重新載入核對。`);
               for(const [key,field] of [['incoming','Actual_Received_Qty'],['reserved','Adjusted_Final_Qty']]) {
@@ -1508,7 +1513,7 @@
               saveLocal();
             }
             openingEditMode = false;
-            showToast(`開店資料已寫入試算表；${result.product2Synced} 項供應量已同步並核對 product2。`);
+            showToast(day<actualTaipeiDay()?`歷史開店資料已寫入試算表，${result.historySynced} 項貨量已核對；現用 product2 保留。`:`開店資料已寫入試算表；${result.product2Synced} 項供應量已同步並核對 product2。`);
           }).catch(error => showToast(error.message)).finally(renderOpening);
           return;
         }
