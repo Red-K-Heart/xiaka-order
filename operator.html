@@ -170,6 +170,8 @@
     .switch-label { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
     .switch-label input { width: 18px; height: 18px; accent-color: var(--brand); }
     .closed-note, .status-note { margin-top: 12px; padding: 11px 12px; border-radius: 11px; color: var(--muted); background: var(--surface-soft); font-size: 13px; line-height: 1.45; }
+    .cash-count-grid { display: grid; grid-template-columns: minmax(70px,1fr) minmax(90px,1fr) minmax(90px,1fr); gap: 8px; align-items: center; margin: 12px 0; }
+    .cash-count-grid .input { width: 100%; min-width: 0; }
     .amount-row { grid-template-columns: 1fr 1fr; padding: 0; border: 0; }
     .amount-row .field { margin-bottom: 2px; }
     .audit-list { display: grid; gap: 8px; margin-top: 12px; }
@@ -279,7 +281,7 @@
           <button class="calculator-key" type="button" data-calc-key="1">1</button><button class="calculator-key" type="button" data-calc-key="2">2</button><button class="calculator-key" type="button" data-calc-key="3">3</button><button class="calculator-key operator" type="button" data-calc-key="minus">-</button>
           <button class="calculator-key operator" type="button" data-calc-key="clear">清除</button><button class="calculator-key" type="button" data-calc-key="00">00</button><button class="calculator-key" type="button" data-calc-key="0">0</button><button class="calculator-key operator" type="button" data-calc-key="equals">=</button>
         </div>
-        <button class="btn primary full" id="saveOnsiteOrder" type="button">儲存訂單</button>
+        <div class="amount-row"><button class="btn primary full" id="saveOnsiteLinePay" type="button">LINE Pay</button><button class="btn primary full" id="saveOnsiteOrder" type="button">現金支付</button></div>
         <div class="status-note" id="calculatorSaveNote" aria-live="polite"></div>
       </section>
       <div class="order-list" id="orderList" aria-live="polite"></div>
@@ -363,8 +365,12 @@
         <button class="btn" id="addExpenseRecord" type="button">新增支出記錄</button>
       </div>
       <div class="section">
-        <div class="section-title"><h3>收入與錢櫃核對</h3><span class="muted">LINE Pay 依實際收款手動登錄</span></div>
+        <div class="section-title"><h3>收入帳記錄</h3><span class="muted">LINE Pay 依實際收款手動登錄</span></div>
         <p class="muted">收款填退款前總額，退款另填，請勿重複扣除。補入／取出現金不計營收；支出只在下方明細填一次，選擇付款來源。LINE Pay 不計入錢櫃。</p>
+        <h4>錢櫃現金面額盤點</h4>
+        <p class="muted">包含開店預備金。未填面額視為 0；全部空白表示尚未盤點。填入數量後，合計自動帶入實盤現金，不重複計入銷售收入。</p>
+        <div class="cash-count-grid" id="cashDenominationList"></div>
+        <p id="cashDenominationTotal" class="status-note" aria-live="polite">尚未盤點</p>
         <div class="amount-row">
           <div class="field"><label for="cashSales">現金收款金額</label><input class="input money" id="cashSales" inputmode="decimal" placeholder="0"></div>
           <div class="field"><label for="linePaySales">LINE Pay 收款金額</label><input class="input money" id="linePaySales" type="number" min="0" step="any" inputmode="decimal" placeholder="0"></div>
@@ -463,6 +469,7 @@
       let calculatorReplace = false;
       let calculatorExpression = '';
       let calculatorSaveMessage = '';
+      let onsiteSaving = false;
       let settingsEditMode = false;
       let settlementExpenseDrafts = [];
       let settlementExpenseBaseAmount = 0;
@@ -772,9 +779,9 @@
       function renderCalculator() {
         $('#calculatorExpression').textContent = calculatorExpression;
         $('#calculatorValue').textContent = calculatorSaveMessage || formatCalculatorNumber(calculatorValue);
-        $('#saveOnsiteOrder').disabled = !signedInOperator || Number(calculatorValue) <= 0;
+        ['saveOnsiteOrder','saveOnsiteLinePay'].forEach(id => { $('#'+id).disabled = onsiteSaving || !signedInOperator || Number(calculatorValue) <= 0; });
         $('#calculatorSaveNote').textContent = signedInOperator
-          ? '儲存後會寫入正式試算表，並列在「已完成／全部」。'
+          ? '確認已收款後選擇付款方式；記錄會寫入試算表，並列在「已完成／全部」。'
           : '請先登入作業帳號，現場訂單才能寫入試算表。';
       }
       function calculatePendingValue(rightValue) {
@@ -787,6 +794,7 @@
         return Number(calculatorValue) || 0;
       }
       function handleCalculatorKey(key) {
+        if (onsiteSaving) return;
         calculatorSaveMessage = '';
         if (/^\d$/.test(key) || key === '00') {
           const digits = key;
@@ -817,7 +825,10 @@
         }
         renderCalculator();
       }
-      async function saveOnsiteOrder() {
+      async function saveOnsiteOrder(paymentMethod = 'cash') {
+        if (onsiteSaving) return;
+        if (!['cash','line_pay'].includes(paymentMethod)) return;
+        const paymentLabel = paymentMethod === 'line_pay' ? 'LINE Pay' : '現金';
         if (!signedInOperator || !operatorCredential) return showToast('請先登入作業帳號');
         const amount = Math.round((Number(calculatorValue) || 0) * 100) / 100;
         if (amount <= 0) return showToast('請先計算大於 0 的訂單金額');
@@ -827,23 +838,25 @@
         const orderTime = `${orderDate} ${timePart}`;
         const order = {
           id: `POS-${Date.now()}`, systemId: '', orderTime, pickupDate: orderDate, pickupTime: '現場',
-          name: '現場交易', phone: '', amount, payment: '現金', status: 'completed',
+          name: '現場交易', phone: '', amount, payment: paymentLabel + '付款', status: 'completed',
           items: [`現場計算金額 ${money(amount)}`], remarks: calculatorExpression, extraDetails: [], onsite: true, pendingLocal: !!offlineMode
         };
         if (offlineMode || !navigator.onLine) {
           data.orders.unshift(order); saveLocal();
-          calculatorSaveMessage = '訂單已暫存';
+          calculatorValue = '0'; calculatorOperand = null; calculatorOperator = null; calculatorReplace = false; calculatorExpression = '';
+          calculatorSaveMessage = paymentLabel + '訂單已暫存';
           renderOrders(); showToast('離線現場訂單已暫存，尚未同步；請連線後重新確認並補登');
           return;
         }
+        onsiteSaving = true; renderCalculator();
         try {
-          await requestOperatorWrite('createOnsiteOrder', null, { amount, remarks: calculatorExpression });
+          await requestOperatorWrite('createOnsiteOrder', null, { amount, paymentMethod, remarks: calculatorExpression });
+          calculatorValue = '0'; calculatorOperand = null; calculatorOperator = null; calculatorReplace = false; calculatorExpression = '';
+          calculatorSaveMessage = paymentLabel + '訂單已儲存';
           await loadOperatorSnapshot();
-          showToast('現場訂單已寫入試算表');
-        } catch (error) { showToast(error.message); return; }
-        calculatorValue = '0'; calculatorOperand = null; calculatorOperator = null; calculatorReplace = false; calculatorExpression = '';
-        calculatorSaveMessage = '訂單已儲存';
-        renderOrders();
+          showToast(paymentLabel + '現場訂單已寫入試算表');
+        } catch (error) { showToast(error.message); }
+        finally { onsiteSaving = false; renderOrders(); }
       }
       function renderOrders() {
         const calculatorMode = activeFilter === 'calculator';
@@ -1228,12 +1241,46 @@
         });
         return inventory;
       }
+      const cashDenominations = [1000,500,100,50,10,5,1];
+      function collectCashCounts(strict = false) {
+        return Object.fromEntries(cashDenominations.map(value => {
+          const raw = $('#cashCount'+value)?.value ?? '';
+          if (strict && raw !== '' && (!Number.isSafeInteger(Number(raw)) || Number(raw) < 0)) throw new Error('面額數量必須為非負整數。');
+          return [value,raw === '' ? '' : Number(raw)];
+        }));
+      }
+      function cashCountSummary(counts) {
+        const entered = cashDenominations.some(value => counts[value] !== '');
+        const valid = cashDenominations.every(value => counts[value] === '' || (Number.isSafeInteger(counts[value]) && counts[value] >= 0));
+        const total = cashDenominations.reduce((sum,value) => sum + value * (counts[value] || 0),0);
+        return { entered, valid: valid && Number.isSafeInteger(total), total };
+      }
+      function renderCashCounts(counts = {}) {
+        const day = $('#settlementDate').value || today;
+        const locked = !canClose() || data.settlements[day]?.status === 'closed';
+        $('#cashDenominationList').innerHTML = '<strong>面額</strong><strong>數量</strong><strong>小計</strong>' + cashDenominations.map(value => `<label for="cashCount${value}">${value.toLocaleString('zh-TW')} 元</label><input class="input" id="cashCount${value}" data-cash-denomination="${value}" type="number" min="0" step="1" inputmode="numeric" placeholder="0" value="${escapeHtml(counts[value] ?? '')}" ${locked ? 'disabled' : ''}><output id="cashSubtotal${value}">—</output>`).join('');
+        updateCashCountTotal(false);
+      }
+      function updateCashCountTotal(fromInput = true) {
+        const counts = collectCashCounts(), summary = cashCountSummary(counts);
+        cashDenominations.forEach(value => { $('#cashSubtotal'+value).textContent = counts[value] === '' ? '—' : money(value * counts[value]); });
+        $('#cashDenominationTotal').textContent = !summary.valid ? '面額數量必須為非負整數。' : summary.entered ? '現金盤點合計：' + money(summary.total) : '尚未盤點';
+        $('#countedCash').readOnly = summary.entered;
+        if (summary.valid && summary.entered) $('#countedCash').value = String(summary.total);
+        else if (fromInput && !summary.entered) $('#countedCash').value = '';
+        renderCashReconciliation();
+      }
       function collectCashValues(strict = false) {
-        return Object.fromEntries(['cashSales','linePaySales','linePayRefund','cashRefund','cashAdded','cashRemoved','countedCash'].map(id=>{
+        const counts = collectCashCounts(strict), summary = cashCountSummary(counts);
+        if (strict && !summary.valid) throw new Error('面額合計過大或數量無效。');
+        const cash = Object.fromEntries(['cashSales','linePaySales','linePayRefund','cashRefund','cashAdded','cashRemoved','countedCash'].map(id=>{
           const raw=$('#'+id).value;
           if(strict && raw!=='' && (!Number.isFinite(Number(raw)) || Number(raw)<0))throw new Error('金額必須為非負數。');
           return [id,raw==='' && id==='countedCash'?'':Number(raw)||0];
         }));
+        if (summary.entered && summary.valid) cash.countedCash = summary.total;
+        cash.cashCounts = counts;
+        return cash;
       }
       function renderCashReconciliation() {
         const day=$('#settlementDate').value || today, c=collectCashValues();
@@ -1427,6 +1474,7 @@
           : Array.isArray(record?.expenses) ? 0 : Number(record?.expenseAmount) || 0;
         renderExpenseLedger(record);
         ['linePaySales','linePayRefund','cashRefund','cashAdded','cashRemoved','countedCash'].forEach(id => { $('#'+id).value = record?.[id] ?? ''; });
+        renderCashCounts(record?.cashCounts || {});
         renderCashReconciliation();
         ['cashSales','linePaySales','linePayRefund','cashRefund','cashAdded','cashRemoved','countedCash','wasteAmount','settlementNote'].forEach(id => { $('#'+id).disabled = !canClose() || record?.status === 'closed'; });
       }
@@ -1492,7 +1540,8 @@
         const button = event.target.closest('[data-calc-key]');
         if (button) handleCalculatorKey(button.dataset.calcKey);
       });
-      $('#saveOnsiteOrder').addEventListener('click', saveOnsiteOrder);
+      $('#saveOnsiteOrder').addEventListener('click', () => saveOnsiteOrder('cash'));
+      $('#saveOnsiteLinePay').addEventListener('click', () => saveOnsiteOrder('line_pay'));
       $('#orderSearch').addEventListener('input', renderOrders); $('#orderDate').addEventListener('change', renderOrders);
       $('#orderList').addEventListener('click', event => {
         const button = event.target.closest('[data-action]'); if (!button) return;
@@ -1743,6 +1792,7 @@
 
       // 開店寫入仍需核對 product2 欄位；獨立庫存測試介面已移除。
       const openingSupplyFields = ['Purchase_Order_Qty','Retained_Reprocess_Qty','Actual_Received_Qty','Adjusted_Final_Qty','Conversion_Factor','Inventory_Base_Unit'];
+      $('#cashDenominationList').addEventListener('input', () => updateCashCountTotal());
       ['cashSales','linePaySales','linePayRefund','cashRefund','cashAdded','cashRemoved','countedCash'].forEach(id=>$('#'+id).addEventListener('input',renderCashReconciliation));
 
       roleSelect.addEventListener('change', () => { renderOpening(); renderSettings(); renderSettlement(); showToast(`展示角色已切換為「${role()}」`); });
@@ -1753,6 +1803,7 @@
   </script>
 </body>
 </html>
+
 
 
 

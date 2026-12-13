@@ -3729,6 +3729,7 @@ function operatorEnsureHeaders_(ss, name, names) {
   names.forEach(function (header) {
     if (headers.indexOf(header) < 0) {
       var column = headers.length + 1;
+      if (sheet.getMaxColumns() < column) sheet.insertColumnsAfter(sheet.getMaxColumns(), column - sheet.getMaxColumns());
       sheet.getRange(1, column).setValue(header);
       headers.push(header);
     }
@@ -4110,7 +4111,10 @@ function operatorReopenSettlement_(ss, payload, actor) {
 function operatorCreateOnsiteOrder_(ss, payload, actor) {
   var c = payload.changes || {}, amount = Number(c.amount);
   if (!isFinite(amount) || amount <= 0) throw new Error("現場訂單金額必須大於 0。");
-  var orders = operatorTable_(ss, "Orders", ["Order_ID"]);
+  var paymentMethod = c.paymentMethod === undefined ? "cash" : String(c.paymentMethod);
+  if (["cash", "line_pay"].indexOf(paymentMethod) < 0) throw new Error("付款方式無效。");
+  var paymentStatus = paymentMethod === "line_pay" ? "LINE Pay付款" : "現金付款";
+  var orders = operatorTable_(ss, "Orders", ["Order_ID", "Payment_Status"]);
   var details = operatorTable_(ss, "OrderItems", ["Order_ID"]);
   var now = new Date();
   var systemId = "POS-" + String(payload.state || "");
@@ -4121,10 +4125,10 @@ function operatorCreateOnsiteOrder_(ss, payload, actor) {
     return { success: true, orderId: String(existingOrder.row.Customer_Order_Code || systemId), duplicate: true };
   }
   var customerCode = generateCustomerOrderCode_(now, "", "", orders.sheet);
-  var orderValues = { Order_ID: systemId, Customer_Order_Code: customerCode, Order_Time: new Date(), Pickup_Date: Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy-MM-dd"), Pickup_Time_Slot: "現場", Customer_Name: "現場交易", Customer_Phone: "", Total_Amount: amount, Payment_Status: "現金付款", Order_Status: "已完成", Work_Status: "已完成", Order_Type: "現場交易", Remarks: String(c.remarks || "") };
+  var orderValues = { Order_ID: systemId, Customer_Order_Code: customerCode, Order_Time: new Date(), Pickup_Date: Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy-MM-dd"), Pickup_Time_Slot: "現場", Customer_Name: "現場交易", Customer_Phone: "", Total_Amount: amount, Payment_Status: paymentStatus, Order_Status: "已完成", Work_Status: "已完成", Order_Type: "現場交易", Remarks: String(c.remarks || "") };
   operatorAppendRow_(orders.sheet, orders.headers, orderValues);
   operatorAppendRow_(details.sheet, details.headers, { Order_ID: systemId, Product_ID: "POS", Item_Name: "現場計算", Quantity: 1, Unit_Price: amount, Subtotal: amount });
-  operatorAudit_(ss, systemId, "createOnsiteOrder", {}, { amount: amount, payment: "現金付款" }, actor, payload.state);
+  operatorAudit_(ss, systemId, "createOnsiteOrder", {}, { amount: amount, payment: paymentStatus }, actor, payload.state);
   return { success: true, orderId: customerCode };
 }
 
@@ -4268,6 +4272,7 @@ function getOperatorReadSnapshot_() {
       wasteAmount: Number(row.Waste_Cost_Manual) || 0,
       floatAmount: Number(row.Opening_Float) || 0,
       countedCash: xiakaBlank_(row.Counted_Cash) ? "" : Number(row.Counted_Cash),
+      cashCounts: Object.fromEntries(XIAKA_CASH_DENOMINATIONS_.map(function(value){return [value,xiakaBlank_(row["Cash_Count_"+value]) ? "" : Number(row["Cash_Count_"+value])];})),
       linePaySales: Number(row.Line_Pay_Sales_Amount) || 0,
       linePayRefund: Number(row.Line_Pay_Refund_Amount) || 0,
       cashRefund: Number(row.Cash_Refund_Amount) || 0,
@@ -4582,12 +4587,29 @@ function xiakaRollbackOrder_(ss,id){
 
 
 /** v61: daily financial totals share Daily_Settlements; no duplicate cash ledger. */
-var XIAKA_CASH_HEADERS_ = ['Line_Pay_Sales_Amount','Line_Pay_Refund_Amount','Cash_Refund_Amount','Cash_Drawer_Expense_Amount','Cash_Added_Amount','Cash_Removed_Amount','Expected_Cash','Sales_Net_Amount'];
+var XIAKA_CASH_DENOMINATIONS_ = [1000,500,100,50,10,5,1];
+var XIAKA_CASH_HEADERS_ = ['Line_Pay_Sales_Amount','Line_Pay_Refund_Amount','Cash_Refund_Amount','Cash_Drawer_Expense_Amount','Cash_Added_Amount','Cash_Removed_Amount','Expected_Cash','Sales_Net_Amount'].concat(XIAKA_CASH_DENOMINATIONS_.map(function(value){return 'Cash_Count_'+value;}));
 function xiakaSettlementCash_(c, expenses, openingFloat) {
   var fields={cashSales:'Cash_Sales_Amount',linePaySales:'Line_Pay_Sales_Amount',linePayRefund:'Line_Pay_Refund_Amount',cashRefund:'Cash_Refund_Amount',cashAdded:'Cash_Added_Amount',cashRemoved:'Cash_Removed_Amount'}, r={};
   Object.keys(fields).forEach(function(k){r[fields[k]]=xiakaNum_(c[k],k);});
   r.Cash_Drawer_Expense_Amount=expenses.reduce(function(sum,e){return sum+(e.paymentSource==='錢櫃現金'?e.amount:0);},0);
   r.Counted_Cash=xiakaBlank_(c.countedCash)?'':xiakaNum_(c.countedCash,'實盤現金');
+  if (c.cashCounts !== undefined) {
+    if (!c.cashCounts || typeof c.cashCounts !== 'object' || Array.isArray(c.cashCounts)) throw new Error('現金面額資料無效。');
+    var entered=false,total=0;
+    XIAKA_CASH_DENOMINATIONS_.forEach(function(value){
+      var raw=c.cashCounts[value],q=xiakaBlank_(raw)?'':xiakaNum_(raw,'面額數量');
+      if(q!=='' && !Number.isSafeInteger(q))throw new Error('面額數量必須為非負整數。');
+      if(q!=='')entered=true;
+      r['Cash_Count_'+value]=q;total+=value*(q||0);
+    });
+    if(!Number.isSafeInteger(total))throw new Error('現金面額合計過大。');
+    if(entered){
+      if(r.Counted_Cash!=='' && r.Counted_Cash!==total)throw new Error('面額合計與實盤現金不一致，請重新核對。');
+      r.Counted_Cash=total;
+    }
+  }
+
   if(c.status==='closed' && r.Counted_Cash==='')throw new Error('完成結算前請輸入實盤現金；確認無現金請填0。');
   r.Expected_Cash=xiakaNum_(openingFloat,'開店備用金')+r.Cash_Sales_Amount-r.Cash_Refund_Amount-r.Cash_Drawer_Expense_Amount+r.Cash_Added_Amount-r.Cash_Removed_Amount;
   r.Sales_Net_Amount=r.Cash_Sales_Amount+r.Line_Pay_Sales_Amount-r.Cash_Refund_Amount-r.Line_Pay_Refund_Amount;
@@ -4648,5 +4670,6 @@ function xiakaApplyOpeningSupply_(ss,plan) {
     xiakaArchiveInventory_(ss,item.record);
   });
 }
+
 
 

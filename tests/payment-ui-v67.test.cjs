@@ -1,0 +1,13 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict'),path=require('path');
+const root=process.env.PRODUCT2_CODE_DIR||path.resolve(__dirname,'..'),html=fs.readFileSync(root+'/operator.html','utf8');
+const code=html.slice(html.indexOf('      const cashDenominations'),html.indexOf('      function renderCashCounts'));
+const inputs=Object.fromEntries([1000,500,100,50,10,5,1].map(v=>['#cashCount'+v,{value:''}])),ctx=vm.createContext({$:id=>inputs[id]});vm.runInContext(code,ctx);
+assert.equal(vm.runInContext('cashCountSummary(collectCashCounts()).entered',ctx),false);
+inputs['#cashCount1000'].value='2';inputs['#cashCount50'].value='3';assert.equal(vm.runInContext('cashCountSummary(collectCashCounts(true)).total',ctx),2150);
+inputs['#cashCount1000'].value='0';inputs['#cashCount50'].value='';assert.equal(vm.runInContext('cashCountSummary(collectCashCounts(true)).total',ctx),0);assert.equal(vm.runInContext('cashCountSummary(collectCashCounts(true)).entered',ctx),true);
+inputs['#cashCount1000'].value='1.5';assert.throws(()=>vm.runInContext('collectCashCounts(true)',ctx),/整數/);
+const save=html.slice(html.indexOf('      async function saveOnsiteOrder'),html.indexOf('      function renderOrders'));
+let resolveWrite,calls=0,payload;
+const ui=vm.createContext({Date,Intl,navigator:{onLine:true},money:n=>'$'+n,showToast(){},renderCalculator(){},renderOrders(){},requestOperatorWrite(a,o,c){calls++;payload=c;return new Promise(r=>{resolveWrite=r});},loadOperatorSnapshot:async()=>true});
+vm.runInContext("let onsiteSaving=false,signedInOperator={},operatorCredential='fake',calculatorValue='30',calculatorExpression='',calculatorOperand=null,calculatorOperator=null,calculatorReplace=false,calculatorSaveMessage='',offlineMode=false;const data={orders:[]};"+save,ui);
+(async()=>{const first=vm.runInContext("saveOnsiteOrder('line_pay')",ui);await vm.runInContext("saveOnsiteOrder('cash')",ui);assert.equal(calls,1);assert.equal(payload.paymentMethod,'line_pay');resolveWrite({success:true});await first;assert.equal(vm.runInContext('calculatorValue',ui),'0');assert.equal(vm.runInContext('onsiteSaving',ui),false);console.log('PASS: denomination blank/zero/integer calculation; payment-method payload; simultaneous click guard; successful transaction resets amount.');})().catch(e=>{console.error(e);process.exitCode=1;});
