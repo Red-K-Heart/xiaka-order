@@ -4108,28 +4108,66 @@ function operatorReopenSettlement_(ss, payload, actor) {
   return { success: true, revision: revision + 1 };
 }
 
+/** Validate product quantities and canonical prices before any onsite write. */
+function xiakaOnsiteProductLines_(ss,items) {
+  if(!Array.isArray(items)||!items.length||items.length>200)throw new Error('產品訂單必須有有效商品明細。');
+  var table=operatorTable_(ss,'product2',['Product_ID','Item_Name','Price']),byId={};
+  items.forEach(function(item){
+    var id=String(item.id||'').trim(),q=Number(item.qty),product=operatorFindProductRow_(table,id);
+    if(!product)throw new Error('找不到商品：'+id);
+    var raw=product.row.Price,price=Number(raw);
+    if(xiakaBlank_(raw)||!isFinite(price)||price<0||Math.abs(price*100-Math.round(price*100))>1e-6)throw new Error('商品售價無效：'+id);
+    if(!Number.isSafeInteger(q)||q<=0)throw new Error('商品數量必須為正整數。');
+    if(Number(item.price)!==price)throw new Error('商品售價已更新，請重新載入並核對：'+id);
+    if(!byId[id])byId[id]={Product_ID:id,Item_Name:String(product.row.Item_Name||product.row.Online_Name||id),Quantity:0,Unit_Price:price,Subtotal:0,Is_Gift:false};
+    byId[id].Quantity+=q;
+    if(!Number.isSafeInteger(byId[id].Quantity))throw new Error('商品數量過大。');
+    var cents=Math.round(price*100)*byId[id].Quantity;
+    if(!Number.isSafeInteger(cents))throw new Error('商品金額過大。');
+    byId[id].Subtotal=cents/100;
+  });return Object.keys(byId).map(function(id){return byId[id];});
+}
+function xiakaRemoveOnsiteOrder_(ss,id) {
+  ['OrderItems','Orders'].forEach(function(name){
+    var table=operatorTable_(ss,name,['Order_ID']);
+    for(var i=table.rows.length-1;i>=0;i--)if(String(table.rows[i].Order_ID||'')===id)table.sheet.deleteRow(table.rowNumbers[i]);
+  });
+}
 function operatorCreateOnsiteOrder_(ss, payload, actor) {
-  var c = payload.changes || {}, amount = Number(c.amount);
-  if (!isFinite(amount) || amount <= 0) throw new Error("現場訂單金額必須大於 0。");
-  var paymentMethod = c.paymentMethod === undefined ? "cash" : String(c.paymentMethod);
-  if (["cash", "line_pay"].indexOf(paymentMethod) < 0) throw new Error("付款方式無效。");
-  var paymentStatus = paymentMethod === "line_pay" ? "LINE Pay付款" : "現金付款";
-  var orders = operatorTable_(ss, "Orders", ["Order_ID", "Payment_Status"]);
-  var details = operatorTable_(ss, "OrderItems", ["Order_ID"]);
-  var now = new Date();
-  var systemId = "POS-" + String(payload.state || "");
-  var existingOrder = operatorFindRow_(orders, function (row) { return String(row.Order_ID || "") === systemId; });
-  if (existingOrder) {
-    var existingDetail = operatorFindRow_(details, function (row) { return String(row.Order_ID || "") === systemId; });
-    if (!existingDetail) operatorAppendRow_(details.sheet, details.headers, { Order_ID: systemId, Product_ID: "POS", Item_Name: "現場計算", Quantity: 1, Unit_Price: Number(existingOrder.row.Total_Amount) || amount, Subtotal: Number(existingOrder.row.Total_Amount) || amount });
-    return { success: true, orderId: String(existingOrder.row.Customer_Order_Code || systemId), duplicate: true };
+  var c=payload.changes||{},amount=Number(c.amount),productMode=c.entryMode==='products';
+  if(!isFinite(amount)||amount<=0)throw new Error('現場訂單金額必須大於 0。');
+  var paymentMethod=c.paymentMethod===undefined?'cash':String(c.paymentMethod);
+  if(['cash','line_pay'].indexOf(paymentMethod)<0)throw new Error('付款方式無效。');
+  var paymentStatus=paymentMethod==='line_pay'?'LINE Pay付款':'現金付款';
+  var orders=operatorTable_(ss,'Orders',['Order_ID','Payment_Status']),details=operatorTable_(ss,'OrderItems',['Order_ID']);
+  var now=new Date(),systemId='POS-'+String(payload.state||'');
+  var existing=operatorFindRow_(orders,function(row){return String(row.Order_ID||'')===systemId;});
+  if(existing){
+    if(Number(existing.row.Total_Amount)!==amount||String(existing.row.Payment_Status)!==paymentStatus)throw new Error('此交易已記錄，金額或付款方式不一致，請核對訂單。');
+    var existingDetail=operatorFindRow_(details,function(row){return String(row.Order_ID||'')===systemId;});
+    if(!existingDetail){
+      if(productMode)throw new Error('此產品訂單明細不完整，請先核對，勿重複收款。');
+      operatorAppendRow_(details.sheet,details.headers,{Order_ID:systemId,Product_ID:'POS',Item_Name:'現場計算',Quantity:1,Unit_Price:amount,Subtotal:amount});
+    }
+    return {success:true,orderId:String(existing.row.Customer_Order_Code||systemId),duplicate:true};
   }
-  var customerCode = generateCustomerOrderCode_(now, "", "", orders.sheet);
-  var orderValues = { Order_ID: systemId, Customer_Order_Code: customerCode, Order_Time: new Date(), Pickup_Date: Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy-MM-dd"), Pickup_Time_Slot: "現場", Customer_Name: "現場交易", Customer_Phone: "", Total_Amount: amount, Payment_Status: paymentStatus, Order_Status: "已完成", Work_Status: "已完成", Order_Type: "現場交易", Remarks: String(c.remarks || "") };
-  operatorAppendRow_(orders.sheet, orders.headers, orderValues);
-  operatorAppendRow_(details.sheet, details.headers, { Order_ID: systemId, Product_ID: "POS", Item_Name: "現場計算", Quantity: 1, Unit_Price: amount, Subtotal: amount });
-  operatorAudit_(ss, systemId, "createOnsiteOrder", {}, { amount: amount, payment: paymentStatus }, actor, payload.state);
-  return { success: true, orderId: customerCode };
+  var lines=productMode?xiakaOnsiteProductLines_(ss,c.items):[{Product_ID:'POS',Item_Name:'現場計算',Quantity:1,Unit_Price:amount,Subtotal:amount}];
+  if(productMode){
+    var cents=lines.reduce(function(sum,line){return sum+Math.round(line.Subtotal*100);},0);
+    if(!Number.isSafeInteger(cents)||Math.abs(amount*100-cents)>1e-6)throw new Error('商品小計與訂單金額不一致。');
+    details=operatorEnsureHeaders_(ss,'OrderItems',['Order_ID','Product_ID','Item_Name','Quantity','Unit_Price','Subtotal','Is_Gift']);
+  }
+  var code=generateCustomerOrderCode_(now,'','',orders.sheet),started=false;
+  try{
+    started=true;
+    operatorAppendRow_(orders.sheet,orders.headers,{Order_ID:systemId,Customer_Order_Code:code,Order_Time:now,Pickup_Date:Utilities.formatDate(now,'Asia/Taipei','yyyy-MM-dd'),Pickup_Time_Slot:'現場',Customer_Name:'現場交易',Customer_Phone:'',Total_Amount:amount,Payment_Status:paymentStatus,Order_Status:'已完成',Work_Status:'已完成',Order_Type:'現場交易',Remarks:String(c.remarks||'')});
+    lines.forEach(function(line){operatorAppendRow_(details.sheet,details.headers,Object.assign({},line,{Order_ID:systemId}));});
+    operatorAudit_(ss,systemId,'createOnsiteOrder',{}, {amount:amount,payment:paymentStatus,entryMode:productMode?'products':'calculator',items:lines},actor,payload.state);
+    return {success:true,orderId:code};
+  }catch(error){
+    if(started){try{xiakaRemoveOnsiteOrder_(ss,systemId);}catch(rollback){throw new Error('現場訂單寫入中斷且回復未完成，請勿重複送出，請先核對。');}}
+    throw error;
+  }
 }
 
 /**
@@ -4573,6 +4611,7 @@ function xiakaOperatorProduct_(row,counts){
     quantity:today&&r.Online_Available_Qty!==''?Math.max(0,r.Online_Available_Qty):0,
     stockQty:today?Number(r.Online_Supply_Total)||0:0,reservedQty:today?r.Online_Occupied_Qty:0,
     manualHidden:!xiakaListed_(row),listingStatus:String(row.Status==null?'':row.Status),
+    price:xiakaBlank_(row.Price)||!isFinite(Number(row.Price))||Number(row.Price)<0?null:Number(row.Price),
     inventoryManaged:true,inventory:r,unit:String(row.Sales_Unit||row.Unit||''),rating:String(row.Rating||''),description:String(row.Description||'')};
 }
 /** Remove only rows of a failed newly-created order while the ScriptLock is held. */
@@ -4670,6 +4709,7 @@ function xiakaApplyOpeningSupply_(ss,plan) {
     xiakaArchiveInventory_(ss,item.record);
   });
 }
+
 
 
 

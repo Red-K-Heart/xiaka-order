@@ -189,6 +189,15 @@
     .order-list { grid-template-columns: 1fr; align-items: start; }
     .app-header, .tabbar { width: 100%; }
   }
+    .product-shortcut { margin-top: 10px; }
+    .product-shortcut .chip { width: 100%; }
+    .product-calc-actions { display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:12px 0; }
+    .product-calc-grid { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin:12px 0; }
+    .product-calc-grid .calculator-key { display:flex;flex-direction:column;gap:5px;min-height:72px;font-size:15px;white-space:normal;overflow-wrap:anywhere;padding:9px 5px; }
+    .product-calc-grid .is-selected { border:2px solid var(--brand); }
+    .product-calc-actions .calculator-key { padding:8px 2px;font-size:15px; }
+    .product-calc-actions [aria-pressed="true"] { outline:2px solid var(--brand); }
+    #productCalculatorExpression { overflow-wrap:anywhere;white-space:normal;min-height:26px; }
   </style>
 </head>
 <body data-connection-state="disconnected">
@@ -265,6 +274,21 @@
         <button class="chip" type="button" data-filter="cancelled">已取消</button>
         <button class="chip" type="button" data-filter="all">全部</button>
       </div>
+      <div class="product-shortcut"><button class="chip" type="button" data-filter="product-calculator">現場計算(產品)</button></div>
+      <section class="section calculator-panel" id="productCalculatorPanel" aria-label="現場計算(產品)" hidden>
+        <div class="section-title"><h3>現場計算(產品)</h3></div>
+        <div class="calculator-display" aria-live="polite"><div class="calculator-expression" id="productCalculatorExpression">請點選商品</div><output class="calculator-value" id="productCalculatorValue">0</output></div>
+        <div class="product-calc-actions" aria-label="商品計算操作">
+          <button class="calculator-key" type="button" data-product-calc-key="delete">⌫ 刪除</button>
+          <button class="calculator-key" type="button" data-product-calc-key="clear">C 清除</button>
+          <button class="calculator-key operator" type="button" data-product-calc-key="minus" aria-pressed="false">−</button>
+          <button class="calculator-key operator" type="button" data-product-calc-key="plus" aria-pressed="true">+</button>
+          <button class="calculator-key operator" type="button" data-product-calc-key="equals">=</button>
+        </div>
+        <div class="product-calc-grid" id="productCalculatorGrid"></div>
+        <div class="amount-row"><button class="btn primary full" id="saveProductLinePay" type="button">LINE Pay</button><button class="btn primary full" id="saveProductCash" type="button">現金支付</button></div>
+        <div class="status-note" id="productCalculatorNote">請先登入並連線，載入品名與售價。</div>
+      </section>
       <section class="section calculator-panel" id="calculatorPanel" aria-label="現場計算(計算機)" hidden>
         <div class="section-title"><h3>現場計算(計算機)</h3><span class="muted">快速計算金額</span></div>
         <div class="calculator-display" aria-live="polite"><div class="calculator-expression" id="calculatorExpression"></div><output class="calculator-value" id="calculatorValue">0</output></div>
@@ -468,6 +492,7 @@
       let calculatorExpression = '';
       let calculatorSaveMessage = '';
       let onsiteSaving = false;
+      let productCalcTokens = [], productCalcSign = 1, productCalcEquals = false, productCalcMessage = '';
       let settingsEditMode = false;
       let settlementExpenseDrafts = [];
       let settlementExpenseBaseAmount = 0;
@@ -856,14 +881,83 @@
         } catch (error) { showToast(error.message); }
         finally { onsiteSaving = false; renderOrders(); }
       }
+      function productCalcItems(tokens) {
+        const byId = new Map();
+        for (const token of tokens) {
+          const current = byId.get(token.id) || { id:token.id,name:token.name,price:token.price,qty:0 };
+          if (current.price !== token.price) throw new Error('同一商品售價已變更，請清除後重新選購。');
+          current.qty += token.sign;
+          if (current.qty < 0) throw new Error('此商品尚無可扣除的數量。');
+          byId.set(token.id,current);
+        }
+        return [...byId.values()].filter(item=>item.qty>0);
+      }
+      function productCalcTotal(items) {
+        const cents = items.reduce((sum,item)=>sum+Math.round(item.price*100)*item.qty,0);
+        if (!Number.isSafeInteger(cents)) throw new Error('計算金額過大。');
+        return cents/100;
+      }
+      function productCalcProducts() {
+        return readOnlyData?.products || data.cachedProducts || [];
+      }
+      function renderProductCalculator() {
+        const items=productCalcItems(productCalcTokens),total=productCalcTotal(items);
+        $('#productCalculatorExpression').textContent = productCalcTokens.length
+          ? productCalcTokens.map((t,i)=>(i?(t.sign<0?' − ':' ＋ '):'')+t.name+' '+money(t.price)).join('')+(productCalcEquals?' ＝':'')
+          : '請點選商品';
+        $('#productCalculatorValue').textContent=productCalcMessage || money(total);
+        const products=productCalcProducts();
+        $('#productCalculatorGrid').innerHTML=products.length?products.map(product=>{
+          const valid=Number.isFinite(product.price)&&product.price>=0;
+          return `<button class="calculator-key ${items.some(i=>i.id===product.id)?'is-selected':''}" type="button" data-product-calc-id="${escapeHtml(product.id)}" ${onsiteSaving||!valid?'disabled':''}><span>${escapeHtml(product.itemName||product.name)}</span><strong>${valid?money(product.price):'待載入價格'}</strong></button>`;
+        }).join(''):'<p class="muted">請登入並連線載入商品。</p>';
+        $('#productCalculatorPanel').querySelectorAll('[data-product-calc-key]').forEach(button=>{button.disabled=onsiteSaving;if(['plus','minus'].includes(button.dataset.productCalcKey))button.setAttribute('aria-pressed',String(productCalcSign===(button.dataset.productCalcKey==='minus'?-1:1)));});
+        ['saveProductCash','saveProductLinePay'].forEach(id=>{$('#'+id).disabled=onsiteSaving||!signedInOperator||offlineMode||!readOnlyData||readOnlyData.loading||total<=0;});
+        $('#productCalculatorNote').textContent=signedInOperator?'確認已收款後選擇付款方式；會保存商品明細。減號扣除下一個點選商品，刪除還原上一步。':'請先登入並連線，載入品名與售價。';
+      }
+      function handleProductCalcKey(key,id) {
+        if(onsiteSaving)return;
+        productCalcMessage='';
+        if(id){
+          const product=productCalcProducts().find(p=>p.id===id);
+          if(!product||!Number.isFinite(product.price)||product.price<0)return showToast('此商品尚未載入有效售價。');
+          const token={id:product.id,name:product.itemName||product.name,price:product.price,sign:productCalcSign};
+          try{productCalcItems([...productCalcTokens,token]);}catch(error){return showToast(error.message);}
+          productCalcTokens.push(token);productCalcSign=1;productCalcEquals=false;
+        }else if(key==='clear'){productCalcTokens=[];productCalcSign=1;productCalcEquals=false;}
+        else if(key==='delete'){productCalcTokens.pop();productCalcSign=1;productCalcEquals=false;}
+        else if(key==='minus')productCalcSign=-1;
+        else if(key==='plus')productCalcSign=1;
+        else if(key==='equals')productCalcEquals=true;
+        renderProductCalculator();
+      }
+      async function saveProductOrder(paymentMethod) {
+        if(onsiteSaving)return;
+        if(!signedInOperator||!operatorCredential||offlineMode||!navigator.onLine||!readOnlyData||readOnlyData.loading)return showToast('請先登入並連線，再記錄收款。');
+        const items=productCalcItems(productCalcTokens),amount=productCalcTotal(items);
+        if(amount<=0||!['cash','line_pay'].includes(paymentMethod))return;
+        const remarks=$('#productCalculatorExpression').textContent;
+        onsiteSaving=true;renderProductCalculator();renderCalculator();
+        try{
+          const result=await requestOperatorWrite('createOnsiteOrder',null,{amount,paymentMethod,entryMode:'products',items,remarks});
+          productCalcTokens=[];productCalcSign=1;productCalcEquals=false;
+          productCalcMessage='已儲存 '+(result.orderId||'');
+          await loadOperatorSnapshot();
+          showToast('產品現場訂單已儲存，商品明細與付款方式已記錄。');
+        }catch(error){showToast(error.message);}
+        finally{onsiteSaving=false;renderOrders();}
+      }
       function renderOrders() {
         const calculatorMode = activeFilter === 'calculator';
-        $('.toolbar').hidden = calculatorMode;
+        const productMode = activeFilter === 'product-calculator';
+        $('.toolbar').hidden = calculatorMode || productMode;
         $('#calculatorPanel').hidden = !calculatorMode;
-        $('#orderList').hidden = calculatorMode;
+        $('#productCalculatorPanel').hidden = !productMode;
+        $('#orderList').hidden = calculatorMode || productMode;
         const query = $('#orderSearch').value.trim().toLowerCase();
         const date = $('#orderDate').value;
         $('#unfinishedCount').textContent = data.orders.filter(order => ['pending', 'preparing'].includes(order.status)).length;
+        if (productMode) { $('#orderCount').textContent='現場計算(產品)模式';renderProductCalculator();return; }
         if (calculatorMode) {
           $('#orderCount').textContent = '現場計算(計算機)模式';
           renderCalculator();
@@ -1538,6 +1632,12 @@
         const button = event.target.closest('[data-calc-key]');
         if (button) handleCalculatorKey(button.dataset.calcKey);
       });
+      $('#productCalculatorPanel').addEventListener('click',event=>{
+        const button=event.target.closest('[data-product-calc-key],[data-product-calc-id]');
+        if(button)handleProductCalcKey(button.dataset.productCalcKey,button.dataset.productCalcId);
+      });
+      $('#saveProductCash').addEventListener('click',()=>saveProductOrder('cash'));
+      $('#saveProductLinePay').addEventListener('click',()=>saveProductOrder('line_pay'));
       $('#saveOnsiteOrder').addEventListener('click', () => saveOnsiteOrder('cash'));
       $('#saveOnsiteLinePay').addEventListener('click', () => saveOnsiteOrder('line_pay'));
       $('#orderSearch').addEventListener('input', renderOrders); $('#orderDate').addEventListener('change', renderOrders);
@@ -1801,6 +1901,7 @@
   </script>
 </body>
 </html>
+
 
 
 
