@@ -631,6 +631,7 @@
         });
       }
       async function requestOperatorResponse(flag, payload) {
+        const started = performance.now();
         const state = payload.state;
         const body = new URLSearchParams({ [flag]: '1', operatorPayload: JSON.stringify(payload) });
         const post = fetch(GAS_WEB_APP_URL, {
@@ -642,6 +643,7 @@
         try {
           await Promise.race([post, new Promise((_, reject) => { postTimer = setTimeout(() => reject(new Error('GAS 請求逾時')), 30000); })]);
         } finally { clearTimeout(postTimer); }
+        const postDone=performance.now();
         const deadline = Date.now() + 30000;
         let meta;
         do {
@@ -652,14 +654,23 @@
         } while (Date.now() < deadline);
         if (!meta || !meta.ready) throw new Error('等待 GAS 驗證回覆逾時，請重新登入');
         if (!Number.isInteger(meta.chunkCount) || meta.chunkCount < 1 || meta.chunkCount > 500) throw new Error('GAS 回覆格式錯誤');
-        let json = '';
-        for (let part = 0; part < meta.chunkCount; part++) {
-          const chunk = await jsonpOperatorCall(state, 'chunk', part);
-          if (!chunk || chunk.error || typeof chunk.value !== 'string') throw new Error(chunk?.error || 'GAS 回覆資料不完整');
-          json += chunk.value;
+        const metaDone=performance.now(),chunks=new Array(meta.chunkCount);
+        let first=0;
+        if(typeof meta.firstChunk==='string'){chunks[0]=meta.firstChunk;first=1;}
+        // Bound concurrency so a large snapshot cannot create hundreds of executions.
+        for(let start=first;start<meta.chunkCount;start+=4){
+          const indexes=Array.from({length:Math.min(4,meta.chunkCount-start)},(_,i)=>start+i);
+          await Promise.all(indexes.map(async part=>{
+            const chunk=await jsonpOperatorCall(state,'chunk',part);
+            if(!chunk||chunk.error||typeof chunk.value!=='string')throw new Error(chunk?.error||'GAS 回覆資料不完整');
+            chunks[part]=chunk.value;
+          }));
         }
-        return JSON.parse(json);
+        const result=JSON.parse(chunks.join(''));
+        console.info('[Operator timing]',{request:flag,postMs:Math.round(postDone-started),metadataMs:Math.round(metaDone-postDone),downloadMs:Math.round(performance.now()-metaDone),totalMs:Math.round(performance.now()-started),chunks:meta.chunkCount});
+        return result;
       }
+
       function requestOperatorSnapshot() {
         const state = makeAuthState();
         return requestOperatorResponse('operatorRead', { action: 'readSnapshot', credential: operatorCredential, state }).then(message => {
@@ -714,6 +725,7 @@
         });
       }
       async function loadOperatorSnapshot() {
+        const snapshotStarted=performance.now();
         if (!navigator.onLine && offlineSnapshotCache?.snapshot) {
           activateOfflineCache();
           renderOrders(); renderOpening(); renderSettings(); renderSettlement();
@@ -739,7 +751,7 @@
           offlineMode = false;
           setConnectionBackground(false);
           $('#authUserStatus').textContent = `${signedInOperator.name || signedInOperator.email}・${signedInOperator.role}・已連線`;
-          $('#connectionStatus').textContent = '正式試算表已連線・訂單每30秒更新';
+          $('#connectionStatus').textContent = `試算表已連線・商品讀取 ${((performance.now()-snapshotStarted)/1000).toFixed(1)} 秒・訂單每30秒更新`;
         $('#connectionNotice').textContent = '訂單狀態可由作業頁更新；系統管理員與店長可修改營業規則。開店、結算與設定草稿會自動保存在本機，離線變更不會自動寫入試算表。';
           renderOrders(); renderOpening(); renderSettings(); renderSettlement();
           startOrdersAutoRefresh();
