@@ -11,6 +11,7 @@
     .no-scrollbar::-webkit-scrollbar { display: none; }
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
     html { scroll-behavior: smooth; }
+    #storeAnnouncement::backdrop { background: rgb(0 0 0 / 0.6); }
     #productSections .product-unavailable {
       background-color: #f3f4f6;
       border-color: #d1d5db;
@@ -108,6 +109,21 @@
 
   </div>
 </div>
+
+  <dialog id="storeAnnouncement" aria-labelledby="storeAnnouncementTitle" aria-describedby="storeAnnouncementBody" class="w-[calc(100%-2rem)] max-w-md rounded-2xl border-2 border-amber-400 bg-amber-50 p-0 text-gray-800 shadow-2xl">
+    <div class="bg-amber-800 px-5 py-4 text-white">
+      <h2 id="storeAnnouncementTitle" class="text-xl font-black">呷喀滷味 輔大店公告</h2>
+    </div>
+    <div id="storeAnnouncementBody" class="space-y-4 px-5 py-5 text-base leading-relaxed">
+      <p>親愛的顧客，你好~</p>
+      <p>線上訂餐系統為當日預先訂餐，系統開放時間為週一到週六<span id="announcementOrderHours">（時間載入中）</span>，<br>如果需要大量訂單或跨日訂單，可以至LINE官方粉絲團訂購~</p>
+      <p>感謝你的配合，</p>
+      <p class="text-right font-bold text-amber-900">呷喀煙燻滷味 輔大店 敬上。</p>
+    </div>
+    <form method="dialog" class="border-t border-amber-200 px-5 py-4 text-right">
+      <button autofocus class="rounded-xl bg-amber-600 px-6 py-2.5 font-bold text-white hover:bg-amber-700">我已了解，開始點餐</button>
+    </form>
+  </dialog>
 
   <div id="checkoutModal" class="fixed inset-0 bg-black/60 z-50 hidden flex items-end sm:items-center justify-center p-0 sm:p-4">
     <div class="bg-white w-full max-w-md rounded-t-3xl sm:rounded-2xl max-h-[90vh] flex flex-col shadow-2xl border-2 border-amber-400 shadow-amber-900/10 overflow-hidden">
@@ -260,6 +276,29 @@
 
 const MY_LIFF_ID = "2011821149-U7DzFZ21";
 let liffUserId = "";
+let storeAnnouncementShown = false;
+let announcementHoursState = 'loading';
+
+function updateAnnouncementHours() {
+  const target = document.getElementById('announcementOrderHours');
+  const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+  if (announcementHoursState === 'ready' &&
+      clock.test(storeSettings.openTime) && clock.test(storeSettings.closeTime)) {
+    target.textContent = ' ' + storeSettings.openTime + '~' + storeSettings.closeTime;
+  } else {
+    target.textContent = announcementHoursState === 'loading'
+      ? '（時間載入中）' : '（請以當日訂餐頁顯示的開放時間為準）';
+  }
+}
+
+function showStoreAnnouncement() {
+  if (storeAnnouncementShown) return;
+  updateAnnouncementHours();
+  const dialog = document.getElementById('storeAnnouncement');
+  dialog.showModal();
+  storeAnnouncementShown = true;
+}
+
 
 // ============================================================
 // Google Apps Script Web App API
@@ -641,6 +680,8 @@ function submitOrderToGas(data, successCallback, errorCallback) {
         );
 
 
+        showStoreAnnouncement();
+
         return liff.getProfile()
 
           .then(profile => {
@@ -792,9 +833,14 @@ function loadProductsAndRules() {
       if (settings) {
 
         storeSettings = settings;
+        announcementHoursState = 'ready';
+        updateAnnouncementHours();
 
         renderPickupTimeSlots();
 
+      } else {
+        announcementHoursState = 'failed';
+        updateAnnouncementHours();
       }
 
     },
@@ -805,6 +851,9 @@ function loadProductsAndRules() {
         'getStoreSettings() 失敗：',
         error
       );
+
+      announcementHoursState = 'failed';
+      updateAnnouncementHours();
 
       // 即使設定讀取失敗，也繼續讀取分類與商品
       renderPickupTimeSlots();
