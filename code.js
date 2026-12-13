@@ -707,7 +707,8 @@ function saveOrderData_(data) {
     var customerOrderCode = generateCustomerOrderCode_(
       now,
       phone,
-      todayStr
+      todayStr,
+      ordersSheet
     );
 
     /**
@@ -938,6 +939,7 @@ function saveOrderData_(data) {
      */
     if(operatorReadRows_(ss,'Orders').some(function(r){return String(r.Order_ID||'')===orderId;}))throw new Error('同秒訂單編號已使用，請稍後重新送出。');
     var product2OrderWriteStarted = true;
+    operatorSetOrderCodeTextFormat_(ordersSheet, ordersSheet.getLastRow() + 1, ordersHeaders);
     ordersSheet
       .getRange(
         ordersSheet.getLastRow() + 1,
@@ -1159,16 +1161,17 @@ function saveOrderData_(data) {
 
 
 /**
- * 產生客戶查詢編號：台北時間 yyyyMMddHHmm + 每日三碼流水號 001～999。
- * saveOrderData_ 會先取得 ScriptLock，確保同時下單時流水號不重複。
+ * 產生客戶查詢編號：台北時間 MMddHHmm + 每日三碼流水號 001～999。
+ * 線上與現場共用當日流水號；呼叫端持有 ScriptLock。
+ * 不含年份，遇到歷史相同編號時跳號，保留舊單查詢的唯一性。
  */
-function generateCustomerOrderCode_(now, phone, todayStr) {
+function generateCustomerOrderCode_(now, phone, todayStr, ordersSheet) {
   if (!(now instanceof Date) || !isFinite(now.getTime())) {
     throw new Error("無法建立客戶訂單編號：下單時間無效。");
   }
 
   var day = Utilities.formatDate(now, "Asia/Taipei", "yyyyMMdd");
-  var prefix = Utilities.formatDate(now, "Asia/Taipei", "yyyyMMddHHmm");
+  var prefix = Utilities.formatDate(now, "Asia/Taipei", "MMddHHmm");
   var properties = PropertiesService.getScriptProperties();
   var key = "CUSTOMER_ORDER_NUMERIC_SEQUENCE_" + day;
   var saved = properties.getProperty(key);
@@ -1182,7 +1185,19 @@ function generateCustomerOrderCode_(now, phone, todayStr) {
     throw new Error("當日訂單流水號已達 999，無法再建立三碼流水號。");
   }
 
+  var used = {};
+  if (ordersSheet && ordersSheet.getLastRow() > 1) {
+    var headers = getHeaderInfo_(ordersSheet).headers;
+    var column = headers.indexOf("Customer_Order_Code");
+    if (column < 0) column = headers.indexOf("客戶訂單編號");
+    if (column < 0) throw new Error("Orders 缺少客戶訂單編號欄位。");
+    ordersSheet.getRange(2, column + 1, ordersSheet.getLastRow() - 1, 1).getValues().forEach(function(row) {
+      used[String(row[0] == null ? "" : row[0]).trim()] = true;
+    });
+  }
   var next = last + 1;
+  while (next <= 999 && used[prefix + ("000" + next).slice(-3)]) next++;
+  if (next > 999) throw new Error("可用訂單流水號已達 999，無法建立三碼流水號。");
   properties.setProperty(key, String(next));
   return prefix + ("000" + next).slice(-3);
 }
@@ -3756,8 +3771,18 @@ function operatorFirstEmptyDataRow_(sheet, headers, keyHeader, firstDataRow) {
   return lastRow + 1;
 }
 
+function operatorSetOrderCodeTextFormat_(sheet, rowNumber, headers) {
+  var index = headers.indexOf("Customer_Order_Code");
+  if (index < 0) index = headers.indexOf("客戶訂單編號");
+  if (index < 0) throw new Error("Orders 缺少客戶訂單編號欄位。");
+  sheet.getRange(rowNumber, index + 1).setNumberFormat("@");
+}
+
 function operatorAppendRow_(sheet, headers, values) {
   var row = headers.map(function (header) { return Object.prototype.hasOwnProperty.call(values, header) ? values[header] : ""; });
+  if (Object.prototype.hasOwnProperty.call(values, "Customer_Order_Code")) {
+    operatorSetOrderCodeTextFormat_(sheet, sheet.getLastRow() + 1, headers);
+  }
   sheet.appendRow(row);
   return sheet.getLastRow();
 }
@@ -4087,7 +4112,7 @@ function operatorCreateOnsiteOrder_(ss, payload, actor) {
   if (!isFinite(amount) || amount <= 0) throw new Error("現場訂單金額必須大於 0。");
   var orders = operatorTable_(ss, "Orders", ["Order_ID"]);
   var details = operatorTable_(ss, "OrderItems", ["Order_ID"]);
-  var date = Utilities.formatDate(new Date(), "Asia/Taipei", "yyyyMMdd");
+  var now = new Date();
   var systemId = "POS-" + String(payload.state || "");
   var existingOrder = operatorFindRow_(orders, function (row) { return String(row.Order_ID || "") === systemId; });
   if (existingOrder) {
@@ -4095,14 +4120,7 @@ function operatorCreateOnsiteOrder_(ss, payload, actor) {
     if (!existingDetail) operatorAppendRow_(details.sheet, details.headers, { Order_ID: systemId, Product_ID: "POS", Item_Name: "現場計算", Quantity: 1, Unit_Price: Number(existingOrder.row.Total_Amount) || amount, Subtotal: Number(existingOrder.row.Total_Amount) || amount });
     return { success: true, orderId: String(existingOrder.row.Customer_Order_Code || systemId), duplicate: true };
   }
-  var latestNumber = 0;
-  orders.rows.forEach(function (row) {
-    var code = String(row.Customer_Order_Code || "");
-    var match = code.match(new RegExp("^" + date + "(\\d{3})$"));
-    if (match) latestNumber = Math.max(latestNumber, Number(match[1]) || 0);
-  });
-  if (latestNumber >= 999) throw new Error("今日訂單流水號已達 999，無法建立現場訂單。");
-  var customerCode = date + ("00" + (latestNumber + 1)).slice(-3);
+  var customerCode = generateCustomerOrderCode_(now, "", "", orders.sheet);
   var orderValues = { Order_ID: systemId, Customer_Order_Code: customerCode, Order_Time: new Date(), Pickup_Date: Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy-MM-dd"), Pickup_Time_Slot: "現場", Customer_Name: "現場交易", Customer_Phone: "", Total_Amount: amount, Payment_Status: "現金付款", Order_Status: "已完成", Work_Status: "已完成", Order_Type: "現場交易", Remarks: String(c.remarks || "") };
   operatorAppendRow_(orders.sheet, orders.headers, orderValues);
   operatorAppendRow_(details.sheet, details.headers, { Order_ID: systemId, Product_ID: "POS", Item_Name: "現場計算", Quantity: 1, Unit_Price: amount, Subtotal: amount });
@@ -4630,3 +4648,4 @@ function xiakaApplyOpeningSupply_(ss,plan) {
     xiakaArchiveInventory_(ss,item.record);
   });
 }
+

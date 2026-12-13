@@ -107,6 +107,13 @@
     .total-row { margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--line); font-weight: 700; }
     details { margin-top: 11px; }
     summary { min-height: 40px; display: flex; align-items: center; color: var(--brand); font-weight: 650; cursor: pointer; }
+    details.order-card { margin-top: 0; }
+    .order-summary { justify-content: space-between; gap: 12px; color: inherit; list-style: none; }
+    .order-summary::-webkit-details-marker { display: none; }
+    .order-summary::after { content: '▸'; transition: transform .15s; }
+    .order-card[open] > .order-summary::after { transform: rotate(90deg); }
+    .order-summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 4px; border-radius: 6px; }
+    .order-content { padding-top: 10px; }
     .detail-body { padding-top: 6px; color: var(--muted); font-size: 13px; }
     .action-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
     .btn { min-height: 44px; padding: 9px 13px; border: 1px solid var(--brand); border-radius: 12px; color: var(--brand-fg); background: var(--brand); font-weight: 650; }
@@ -860,17 +867,21 @@
         }).sort((a,b) => `${a.pickupDate} ${a.pickupTime}`.localeCompare(`${b.pickupDate} ${b.pickupTime}`));
         $('#orderCount').textContent = `顯示 ${visible.length} 筆`;
         const list = $('#orderList');
+        const expandedOrders = new Set([...list.querySelectorAll('details[open]')].map(item => item.dataset.order));
         if (!visible.length) { list.innerHTML = '<div class="empty">沒有符合條件的訂單</div>'; return; }
         list.innerHTML = visible.map(order => `
-          <article class="order-card" data-order="${escapeHtml(order.id)}">
-            <div class="order-title"><span class="order-code">${escapeHtml(order.id)}</span><span class="badge ${escapeHtml(order.status)}">${statusLabel[order.status]}</span>${order.pendingLocal ? '<span class="muted">離線待同步</span>' : ''}</div>
+          <details class="order-card" data-order="${escapeHtml(order.id)}" ${expandedOrders.has(order.id) ? 'open' : ''}>
+            <summary class="order-summary"><span class="order-code">${escapeHtml(order.id)}</span></summary>
+            <div class="order-content">
+            <div class="order-title"><span class="badge ${escapeHtml(order.status)}">${statusLabel[order.status]}</span>${order.pendingLocal ? '<span class="muted">離線待同步</span>' : ''}</div>
             <div class="order-meta"><span>下單時間：${escapeHtml(order.orderTime || '—')}</span><span>取餐日期：${escapeHtml(order.pickupDate || '—')}</span><span>取餐時段：${escapeHtml(order.pickupTime || '—')}</span></div>
             <div class="order-meta"><span>姓名：${escapeHtml(order.name || '—')}</span><span>電話：${escapeHtml(order.phone || '—')}</span></div>
             ${order.items.map(item => `<div class="item-row"><span>${escapeHtml(item)}</span></div>`).join('')}
             <div class="item-row total-row"><span>付款狀態：${escapeHtml(order.payment || '—')}</span><span>訂單金額：${money(order.amount)}</span></div>
             <div class="detail-body"><div>訂單系統編號：${escapeHtml(order.systemId || '—')}</div><div>訂單備註：${escapeHtml(order.remarks || '無')}</div>${(order.extraDetails || []).map(detail => `<div>${escapeHtml(detail.label)}：${escapeHtml(detail.value || '—')}</div>`).join('')}</div>
             <div class="action-row"><button class="btn" data-action="edit" data-id="${escapeHtml(order.id)}" ${order.status === 'cancelled' ? 'disabled' : ''}>修改訂單</button><button class="btn primary" data-action="complete" data-id="${escapeHtml(order.id)}" ${['completed','cancelled'].includes(order.status) ? 'disabled' : ''}>已完成</button><button class="btn danger" data-action="cancel" data-id="${escapeHtml(order.id)}" ${['completed','cancelled'].includes(order.status) ? 'disabled' : ''}>${cancelArmed.has(order.id) ? '再按一次確認已取消' : '已取消'}</button></div>
-          </article>`).join('');
+            </div>
+          </details>`).join('');
       }
       async function setOrderStatus(id, status) {
         const order = data.orders.find(item => item.id === id); if (!order) return;
@@ -1800,5 +1811,6 @@
   </script>
 </body>
 </html>
+
 
 
