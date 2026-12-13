@@ -3715,7 +3715,7 @@ function operatorTable_(ss, name, requiredHeaders) {
   (requiredHeaders || []).forEach(function (header) {
     if (headers.indexOf(header) < 0) throw new Error(name + " 缺少必要欄位：" + header);
   });
-  var values=sheet.getDataRange().getValues(),rows=[],rowNumbers=[];
+  var values=operatorReadGrid_(sheet,name),rows=[],rowNumbers=[];
   for(var r=1;r<values.length;r++){
     var row={};headers.forEach(function(h,i){if(h)row[h]=values[r][i];});
     if(!Object.keys(row).some(function(k){return row[k]!==''&&row[k]!==null&&row[k]!==undefined;}))continue;
@@ -4214,7 +4214,7 @@ function operatorStoreResponse_(state, message) {
   state = String(state || "");
   if (!/^[a-f0-9]{48}$/.test(state)) throw new Error("作業頁回覆狀態無效。");
   var serialized = JSON.stringify(message);
-  var chunkSize = 7000;
+  var chunkSize = 24000; // <=72 KB UTF-8, below each cache entry limit.
   var chunks = [];
   for (var start = 0; start < serialized.length;) {
     var end = Math.min(start + chunkSize, serialized.length);
@@ -4241,7 +4241,10 @@ function operatorPollResponse_(state, mode, part) {
   var prefix = "operator:" + state + ":";
   if (mode === "meta") {
     var meta = cache.get(prefix + "meta");
-    return meta ? JSON.parse(meta) : { pending: true };
+    if(!meta)return {pending:true};
+    var result=JSON.parse(meta),first=cache.get(prefix+"chunk:0");
+    if(first!==null)result.firstChunk=first;
+    return result;
   }
   if (mode === "chunk") {
     var index = Number(part);
@@ -4252,7 +4255,19 @@ function operatorPollResponse_(state, mode, part) {
   return { error: "不支援的作業頁輪詢模式。" };
 }
 
+var XIAKA_OPERATOR_GRID_CACHE_ = null;
+/** Request-local only: never reuse a snapshot between requests or writes. */
+function operatorReadGrid_(sheet,name) {
+  if(!XIAKA_OPERATOR_GRID_CACHE_)return sheet.getDataRange().getValues();
+  if(!Object.prototype.hasOwnProperty.call(XIAKA_OPERATOR_GRID_CACHE_,name))XIAKA_OPERATOR_GRID_CACHE_[name]=sheet.getDataRange().getValues();
+  return XIAKA_OPERATOR_GRID_CACHE_[name];
+}
 function getOperatorReadSnapshot_() {
+  var previous=XIAKA_OPERATOR_GRID_CACHE_;
+  XIAKA_OPERATOR_GRID_CACHE_={};
+  try{return getOperatorReadSnapshotUncached_();}finally{XIAKA_OPERATOR_GRID_CACHE_=previous;}
+}
+function getOperatorReadSnapshotUncached_() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) throw new Error("無法取得此 GAS 綁定的試算表。");
 
@@ -4455,7 +4470,7 @@ function getOperatorReadSnapshot_() {
 function operatorReadRows_(ss, sheetName) {
   var sheet = ss.getSheetByName(sheetName);
   if (!sheet || sheet.getLastRow() < 2) return [];
-  var values = sheet.getDataRange().getValues();
+  var values = operatorReadGrid_(sheet,sheetName);
   var headers = values[0].map(function (value) { return String(value || "").trim(); });
   return values.slice(1).map(function (cells) {
     var row = {};
