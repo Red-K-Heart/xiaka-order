@@ -1,0 +1,23 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const root=process.env.PRODUCT2_CODE_DIR||require('path').resolve(__dirname,'..');
+const gas=fs.readFileSync(root+'/code.js','utf8');new vm.Script(gas);
+for(const file of ['operator.html','index.html'])for(const m of fs.readFileSync(root+'/'+file,'utf8').matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g))new vm.Script(m[1]);
+const code=gas.slice(gas.indexOf('function generateCustomerOrderCode_'),gas.indexOf('/**',gas.indexOf('function generateCustomerOrderCode_')));
+const state=new Map(),ctx=vm.createContext({Date,Utilities:{formatDate(d,tz,fmt){assert.equal(tz,'Asia/Taipei');const p=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:tz,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(d).map(x=>[x.type,x.value]));return fmt==='yyyyMMdd'?p.year+p.month+p.day:fmt==='MMdd'?p.month+p.day:p.month+p.day+p.hour+p.minute;}},PropertiesService:{getScriptProperties(){return {getProperty:k=>state.get(k)??null,setProperty:(k,v)=>state.set(k,v)}}},getHeaderInfo_:s=>({headers:s.headers})});vm.runInContext(code,ctx);
+const sheet=(codes,headers=['Unrelated','Customer_Order_Code'])=>({headers,getLastRow:()=>codes.length+1,getRange(r,c,n,w){assert.equal(r,2);assert.equal(c,headers.indexOf('Customer_Order_Code')+1);assert.equal(w,1);return {getValues:()=>codes.map(x=>[x])};}});
+const make=(iso,codes=[])=>ctx.generateCustomerOrderCode_(new Date(iso),'','',sheet(codes));
+assert.equal(make('2026-01-01T19:04:00Z'),'0102001');
+assert.equal(make('2026-01-01T19:05:00Z'),'0102002');
+assert.equal(make('2026-01-02T19:04:00Z'),'0103001');
+state.set('CUSTOMER_ORDER_NUMERIC_SEQUENCE_20261213','1');assert.equal(make('2026-12-13T13:05:00Z'),'1213002');
+assert.equal(make('2027-01-01T19:04:00Z',['0102001']),'0102002');
+state.set('CUSTOMER_ORDER_NUMERIC_SEQUENCE_20261213','998');assert.equal(make('2026-12-13T13:06:00Z'),'1213999');assert.throws(()=>make('2026-12-13T13:07:00Z'),/999/);
+state.set('CUSTOMER_ORDER_NUMERIC_SEQUENCE_20261213','bad');assert.throws(()=>make('2026-12-13T13:07:00Z'),/狀態異常/);assert.throws(()=>ctx.generateCustomerOrderCode_(new Date(NaN)),/時間無效/);
+assert.match(gas,/generateCustomerOrderCode_\(now, "", "", orders\.sheet\)/);
+const html=fs.readFileSync(root+'/operator.html','utf8'),render=html.slice(html.indexOf('      function renderOrders()'),html.indexOf('      async function setOrderStatus'));
+const list={innerHTML:'',expanded:[],querySelectorAll:()=>list.expanded},els={'.toolbar':{},'#calculatorPanel':{},'#orderList':list,'#orderSearch':{value:''},'#orderDate':{value:''},'#unfinishedCount':{},'#orderCount':{}},order={id:'1213002',status:'pending',name:'Test',phone:'',pickupDate:'2026-12-13',pickupTime:'17:00',amount:30,items:['尾巴1份']};
+const ui=vm.createContext({$:s=>els[s],activeFilter:'all',data:{orders:[order]},statusLabel:{pending:'新訂單'},cancelArmed:new Set(),escapeHtml:s=>String(s),money:n=>'$'+n});vm.runInContext(render,ui);vm.runInContext('renderOrders()',ui);assert.match(list.innerHTML,/<details class="order-card"/);assert(!/<details[^>]*\sopen[\s>]/.test(list.innerHTML));assert.match(list.innerHTML,/<summary[^>]*><span class="order-code">1213002<\/span><\/summary>/);assert(list.innerHTML.indexOf('姓名')>list.innerHTML.indexOf('</summary>'));
+list.expanded=[{dataset:{order:order.id}}];vm.runInContext('renderOrders()',ui);assert.match(list.innerHTML,/<details[^>]*\sopen>/);list.expanded=[];vm.runInContext('renderOrders()',ui);assert(!/<details[^>]*\sopen[\s>]/.test(list.innerHTML));
+console.log('PASS: JS syntax; Taiwan date/time; 7 digits including leading zero; daily sequence/reset/legacy continuation; historical collision skip; 999 cap; invalid state/date; shared onsite numbering; default collapse; number-only summary; preserve expanded/closed state.');
+
+assert(!/inv50|inventoryV50|inventoryProduct2|hydrateProduct2Inventory/.test(html));assert(html.includes("...openingSupplyFields"));assert(html.includes("renderCashReconciliation));"));

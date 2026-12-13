@@ -1161,7 +1161,7 @@ function saveOrderData_(data) {
 
 
 /**
- * 產生客戶查詢編號：台北時間 MMddHHmm + 每日三碼流水號 001～999。
+ * 產生客戶查詢編號：台北時間 MMdd + 每日三碼流水號 001～999。
  * 線上與現場共用當日流水號；呼叫端持有 ScriptLock。
  * 不含年份，遇到歷史相同編號時跳號，保留舊單查詢的唯一性。
  */
@@ -1171,7 +1171,7 @@ function generateCustomerOrderCode_(now, phone, todayStr, ordersSheet) {
   }
 
   var day = Utilities.formatDate(now, "Asia/Taipei", "yyyyMMdd");
-  var prefix = Utilities.formatDate(now, "Asia/Taipei", "MMddHHmm");
+  var prefix = Utilities.formatDate(now, "Asia/Taipei", "MMdd");
   var properties = PropertiesService.getScriptProperties();
   var key = "CUSTOMER_ORDER_NUMERIC_SEQUENCE_" + day;
   var saved = properties.getProperty(key);
@@ -4648,4 +4648,5 @@ function xiakaApplyOpeningSupply_(ss,plan) {
     xiakaArchiveInventory_(ss,item.record);
   });
 }
+
 
