@@ -223,8 +223,6 @@
       <div class="section">
         <div class="field"><label for="openingDate">開店日期</label><input class="input" id="openingDate" type="date"></div>
         <div class="field"><label for="openingFloat">預備金</label><input class="input money" id="openingFloat" type="number" min="0" step="1" inputmode="numeric" placeholder="0"></div>
-      </div>
-      <div class="section">
         <div class="section-title"><h3>今日訂餐網頁開放時間</h3></div>
         <div class="status-note" id="openingHoursSummary" aria-live="polite"></div>
         <div class="field"><label for="openingOrderOpenTime">開放訂餐時間（24 小時制）</label><input class="input" id="openingOrderOpenTime" type="time" step="60" disabled></div>
@@ -235,6 +233,8 @@
           <button class="btn" id="cancelOpeningHours" type="button" hidden>取消修改</button>
         </div>
         <div class="status-note">僅調整所選開店日期的訂餐時間；每週營業規則、取餐時段及休息設定維持原設定。</div>
+        <div class="field"><label for="openingWeather">天氣</label><select class="select" id="openingWeather"><option value="">請選擇</option><option>晴天</option><option>陰天</option><option>雨天</option><option>其他</option></select></div>
+        <div class="field"><label for="openingNote">備註</label><textarea class="textarea" id="openingNote" placeholder="填寫開店或進貨事項"></textarea></div>
       </div>
       <div class="section">
         <div class="section-title"><h3>進貨盤點</h3><span class="muted">保留數量為庫存；已訂數量依未取消線上訂單統計</span></div>
@@ -242,8 +242,6 @@
         <div id="openingInventoryList"></div>
       </div>
       <div class="section">
-        <div class="field"><label for="openingWeather">天氣</label><select class="select" id="openingWeather"><option value="">請選擇</option><option>晴天</option><option>陰天</option><option>雨天</option><option>其他</option></select></div>
-        <div class="field"><label for="openingNote">備註</label><textarea class="textarea" id="openingNote" placeholder="填寫開店或進貨事項"></textarea></div>
         <div class="action-row">
           <button class="btn" id="saveOpeningDraft" type="button">儲存草稿</button>
           <button class="btn primary" id="completeOpening" type="button">完成開店</button>
@@ -261,14 +259,14 @@
         <div class="date-filter"><label class="sr-only" for="orderDate">依取餐日期篩選</label><input class="input" id="orderDate" type="date"></div>
       </div>
       <div class="chips" role="group" aria-label="訂單狀態篩選">
-        <button class="chip" type="button" data-filter="calculator">現場計算</button>
+        <button class="chip" type="button" data-filter="calculator">現場計算(計算機)</button>
         <button class="chip active" type="button" data-filter="unfinished"><span>未完成</span><span class="chip-count" id="unfinishedCount" aria-label="未完成訂單數量">0</span></button>
         <button class="chip" type="button" data-filter="completed">已完成</button>
         <button class="chip" type="button" data-filter="cancelled">已取消</button>
         <button class="chip" type="button" data-filter="all">全部</button>
       </div>
-      <section class="section calculator-panel" id="calculatorPanel" aria-label="現場計算" hidden>
-        <div class="section-title"><h3>現場計算</h3><span class="muted">快速計算金額</span></div>
+      <section class="section calculator-panel" id="calculatorPanel" aria-label="現場計算(計算機)" hidden>
+        <div class="section-title"><h3>現場計算(計算機)</h3><span class="muted">快速計算金額</span></div>
         <div class="calculator-display" aria-live="polite"><div class="calculator-expression" id="calculatorExpression"></div><output class="calculator-value" id="calculatorValue">0</output></div>
         <div class="calculator-quick" aria-label="快速加價">
           <button class="calculator-key operator" type="button" data-calc-key="quick:30">+30</button>
@@ -867,7 +865,7 @@
         const date = $('#orderDate').value;
         $('#unfinishedCount').textContent = data.orders.filter(order => ['pending', 'preparing'].includes(order.status)).length;
         if (calculatorMode) {
-          $('#orderCount').textContent = '現場計算模式';
+          $('#orderCount').textContent = '現場計算(計算機)模式';
           renderCalculator();
           return;
         }
