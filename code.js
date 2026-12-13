@@ -4039,6 +4039,7 @@ function operatorWriteOpening_(ss, payload, actor) {
   var requestedProductStatuses = c.productStatuses && typeof c.productStatuses === "object" ? c.productStatuses : {};
   var productStatusUpdates = [];
   var productStatusKeys = Object.keys(requestedProductStatuses);
+  if(date<xiakaDailyDate_()&&productStatusKeys.length)throw new Error("歷史日期僅可補登貨量；商品上下架請在當日操作。");
   if (productStatusKeys.length) {
     var productStatusTable = operatorTable_(ss, "product2", ["Product_ID", "Status"]);
     productStatusKeys.forEach(function (productId) {
@@ -4076,7 +4077,7 @@ function operatorWriteOpening_(ss, payload, actor) {
     });
   }
   operatorAudit_(ss, "SETTLEMENT-" + date, editingCompleted ? "editCompletedOpening" : "saveOpening", { status: openingStatus, revision: revision }, { status: c.status, floatAmount: values.Opening_Float, weather: values.Weather, inventory: c.inventory || {}, product2Synced:supplyPlan.length }, actor, payload.state);
-  return { success: true, product2Synced:supplyPlan.length };
+  return { success: true, product2Synced:date<xiakaDailyDate_()?0:supplyPlan.length, historySynced:supplyPlan.length };
 }
 
 function operatorWriteSettlement_(ss,payload,actor) {
@@ -4764,7 +4765,7 @@ function xiakaApplyOpeningSupply_(ss,plan) {
   plan.forEach(function(item){
     var oldDate=operatorFormatDate_(item.before.Business_Date,'yyyy-MM-dd').slice(0,10);
     if(/^\d{4}-\d{2}-\d{2}$/.test(oldDate))xiakaArchiveInventory_(ss,xiakaWithCounts_(item.before,counts));
-    operatorWriteCells_(item.table.sheet,item.rowNumber,item.table.headers,item.values);
+    if(item.record.Business_Date>=xiakaDailyDate_())operatorWriteCells_(item.table.sheet,item.rowNumber,item.table.headers,item.values);
     xiakaArchiveInventory_(ss,item.record);
   });
 }
