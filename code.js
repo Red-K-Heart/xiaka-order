@@ -3846,6 +3846,7 @@ function operatorWriteOrder_(ss, payload, actor, action) {
     });
     if (!Object.keys(values).length) throw new Error("沒有可更新的訂單欄位。");
   }
+  if(Object.prototype.hasOwnProperty.call(values,"Customer_Phone"))table.sheet.getRange(found.rowNumber,table.headers.indexOf("Customer_Phone")+1).setNumberFormat("@");
   operatorWriteCells_(table.sheet, found.rowNumber, table.headers, values);
   var auditAfter = JSON.parse(JSON.stringify(values));
   if (Object.prototype.hasOwnProperty.call(auditAfter, "Customer_Phone")) auditAfter.Customer_Phone = "已更新";
