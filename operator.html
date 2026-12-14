@@ -753,6 +753,7 @@
           if(!options.background&&scope!=='bootstrap'&&date!==operatorScopeDate(scope))return false;
           if(response.data._read&&(response.data._read.scope!==scope||response.data._read.date!==date))throw new Error('資料日期或範圍不符，請重新讀取');
           mergeOperatorSection(response.data,scope,date);if(response.data.products)readProductsDirty=false;sectionStates.set(key,{ready:true,at:Date.now()});
+          console.info('[Operator section]',{scope,date,totalMs:Math.round(performance.now()-started),server:response.data._read||null});
           offlineMode=false;setConnectionBackground(false);
           $('#authUserStatus').textContent=`${signedInOperator.name||signedInOperator.email}・${signedInOperator.role}・已連線`;
           const title=({bootstrap:'商品與開店',opening:'開店',orders:'訂單',settlement:'結算',settings:'設定',products:'商品'})[scope];
