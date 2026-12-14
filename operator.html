@@ -248,7 +248,7 @@
       </div>
       <div class="section">
         <div class="section-title"><h3>進貨盤點</h3><span class="muted">保留數量為庫存；已訂數量依未取消線上訂單統計</span></div>
-        <p class="muted">進貨與保留數量依品名旁的銷售單位輸入；儲存時依換算係數同步 product2 的實際取得貨量與現場增減量。空白不覆蓋，填 0 表示確認為 0。</p>
+        <p class="muted">進貨與保留數量依品名旁的銷售單位輸入；儲存時依換算係數同步 product 的實際取得貨量與現場增減量。空白不覆蓋，填 0 表示確認為 0。</p>
         <div id="openingInventoryList"></div>
       </div>
       <div class="section">
@@ -1446,7 +1446,7 @@
       }
       function saveOpening(status) {
         if (!signedInOperator || !operatorCredential || !readOnlyData || readOnlyData.loading || offlineMode || document.body.dataset.connectionState!=='connected') {
-          persistOpeningDraft();return showToast('尚未登入或連線，資料僅保留本機草稿，未寫入試算表或 product2。');
+          persistOpeningDraft();return showToast('尚未登入或連線，資料僅保留本機草稿，未寫入試算表或 product。');
         }
         if (!canClose()) return showToast('只有系統管理員或店長可以完成開店作業');
         const day = $('#openingDate').value;
@@ -1468,7 +1468,7 @@
           requestOperatorWrite('saveOpening', null, changes).then(async result => {
             const productStatuses = changes.productStatuses || {};
             if (Object.keys(productStatuses).length) {
-              // 開店主檔寫入成功後，重新讀取 Products.Status 並逐項核對。
+              // 開店主檔寫入成功後，重新讀取 product.Status 並逐項核對。
               if(!await loadOperatorSnapshot())throw new Error('開店已送出，但讀回失敗；請重新載入核對，勿重複送出。');
               const products = readOnlyData?.products || [];
               for (const [productId, change] of Object.entries(productStatuses)) {
@@ -1499,10 +1499,10 @@
                 continue;
               }
               const product=(readOnlyData.products||[]).find(p=>p.id===id), r=product?.inventory;
-              if(!r || r.Business_Date!==day)throw new Error(`商品 ${id} 尚未確認同步 product2，請重新載入核對。`);
+              if(!r || r.Business_Date!==day)throw new Error(`商品 ${id} 尚未確認同步 product，請重新載入核對。`);
               for(const [key,field] of [['incoming','Actual_Received_Qty'],['reserved','Adjusted_Final_Qty']]) {
                 if(input[key]==='')continue;
-                if(Math.abs(Number(r[field])-Number(input[key])*Number(r.Conversion_Factor))>1e-8)throw new Error(`商品 ${id} 的 product2 貨量核對不一致，請重新載入核對。`);
+                if(Math.abs(Number(r[field])-Number(input[key])*Number(r.Conversion_Factor))>1e-8)throw new Error(`商品 ${id} 的 product 貨量核對不一致，請重新載入核對。`);
               }
             }
             // 狀態核對完成後才清除本機待儲存標記。
@@ -1513,7 +1513,7 @@
               saveLocal();
             }
             openingEditMode = false;
-            showToast(day<actualTaipeiDay()?`歷史開店資料已寫入試算表，${result.historySynced} 項貨量已核對；現用 product2 保留。`:`開店資料已寫入試算表；${result.product2Synced} 項供應量已同步並核對 product2。`);
+            showToast(day<actualTaipeiDay()?`歷史開店資料已寫入試算表，${result.historySynced} 項貨量已核對；現用 product 保留。`:`開店資料已寫入試算表；${result.product2Synced} 項供應量已同步並核對 product。`);
           }).catch(error => showToast(error.message)).finally(renderOpening);
           return;
         }
@@ -1858,7 +1858,7 @@
         const day = $('#openingDate').value || today;
         button.disabled = true;
         try {
-          // 重新讀取 Products.Status，確保進入完成開店的編輯模式時使用最新上下架狀態。
+          // 重新讀取 product.Status，確保進入完成開店的編輯模式時使用最新上下架狀態。
           if (signedInOperator && !offlineMode) await loadOperatorSnapshot();
         } finally {
           if (($('#openingDate').value || today) === day) openingEditMode = true;
@@ -1936,7 +1936,7 @@
         if (record) { record.status = 'reopened'; record.actor = role(); record.updatedAt = new Date().toISOString(); saveLocal(); renderSettlement(); showToast('示意結算已重開'); }
       });
 
-      // 開店寫入仍需核對 product2 欄位；獨立庫存測試介面已移除。
+      // 開店寫入仍需核對 product 欄位；獨立庫存測試介面已移除。
       const openingSupplyFields = ['Purchase_Order_Qty','Retained_Reprocess_Qty','Actual_Received_Qty','Adjusted_Final_Qty','Conversion_Factor','Inventory_Base_Unit'];
       $('#cashDenominationList').addEventListener('input', () => updateCashCountTotal());
       ['cashSales','linePaySales','linePayRefund','cashRefund','cashRemoved','countedCash'].forEach(id=>$('#'+id).addEventListener('input',renderCashReconciliation));
@@ -1949,6 +1949,7 @@
   </script>
 </body>
 </html>
+
 
 
 
