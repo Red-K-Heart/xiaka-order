@@ -457,7 +457,7 @@ function submitOrderToGas(data, successCallback, errorCallback) {
       'M': '煙燻肉香',
       'O': '老饕內臟',
       'S': '滷香豆蛋',
-      'P': 'Q彈小點',
+      'P': 'Q彈小點心',
       'V': '清爽時蔬',
       'SF': '鮮味海鮮',
       'D': '清爽飲品',
@@ -898,6 +898,7 @@ function loadProductsAndRules() {
 
           const name = String(
             r.Category_Name ||
+            r['商品分類'] ||
             r['分類名稱'] ||
             r.Name ||
             ''
