@@ -1222,8 +1222,8 @@ function getOrderDetailsForReceipt(orderId) {
       ss.getSheetByName("OrderItems");
 
     var productsSheet =
-      ss.getSheetByName("product2") ||
-      ss.getSheetByName("product2");
+      ss.getSheetByName("product") ||
+      ss.getSheetByName("product");
 
 
     if (!ordersSheet || !itemsSheet) {
@@ -1306,7 +1306,7 @@ function getOrderDetailsForReceipt(orderId) {
 
 
           /**
-           * 排除 Products 第二列的欄位說明文字
+           * 排除 product 第二列的欄位說明文字
            */
           if (
             productId === "商品編號" ||
@@ -2362,7 +2362,7 @@ function doPost(e) {
 
 /**
  * ============================================================
- * 8. 讀取 Products 給前端
+ * 8. 讀取 product 給前端
  * ============================================================
  */
 // 合併自舊版 saveOrderToDatabase.gs：客戶取消、營業日規則與維護工具。
@@ -2473,7 +2473,7 @@ function cancelCustomerOrder_(orderId, phone) {
 
 /**
  * ============================================================
- * 8. 讀取 Products 給前端
+ * 8. 讀取 product 給前端
  * ============================================================
  */
 
@@ -3931,7 +3931,7 @@ function operatorWriteProductStatus_(ss, payload, actor) {
   var nextStatus = String(changes.status || "").trim();
   if (!productId) throw new Error("缺少商品編號。");
   if (["上架", "下架"].indexOf(nextStatus) < 0) throw new Error("商品上架狀態無效。");
-  var table = operatorTable_(ss, "product2", ["Product_ID", "Status"]);
+  var table = operatorTable_(ss, "product", ["Product_ID", "Status"]);
   var found = operatorFindProductRow_(table, productId);
   if (!found) throw new Error("找不到商品：" + productId);
   var rawStatus = found.row.Status;
@@ -3955,7 +3955,7 @@ function operatorDailyRecord_(ss, date) {
 
 function operatorInventoryRows_(ss, date, inventory, mode, actor) {
   var table = operatorTable_(ss, "Settlement_Inventory_Counts", ["Settlement_Date", "Product_ID"]);
-  var productTable = operatorTable_(ss, "product2", ["Product_ID"]);
+  var productTable = operatorTable_(ss, "product", ["Product_ID"]);
   Object.keys(inventory || {}).forEach(function (productId) {
     var item = inventory[productId] || {};
     if(mode==="opening"&&xiakaBlank_(item.incoming)&&xiakaBlank_(item.reserved))return;
@@ -4041,7 +4041,7 @@ function operatorWriteOpening_(ss, payload, actor) {
   var productStatusKeys = Object.keys(requestedProductStatuses);
   if(date<xiakaDailyDate_()&&productStatusKeys.length)throw new Error("歷史日期僅可補登貨量；商品上下架請在當日操作。");
   if (productStatusKeys.length) {
-    var productStatusTable = operatorTable_(ss, "product2", ["Product_ID", "Status"]);
+    var productStatusTable = operatorTable_(ss, "product", ["Product_ID", "Status"]);
     productStatusKeys.forEach(function (productId) {
       var change = requestedProductStatuses[productId] || {};
       var nextStatus = String(change.status || "").trim();
@@ -4148,7 +4148,7 @@ function operatorReopenSettlement_(ss, payload, actor) {
 /** Validate product quantities and canonical prices before any onsite write. */
 function xiakaOnsiteProductLines_(ss,items) {
   if(!Array.isArray(items)||!items.length||items.length>200)throw new Error('產品訂單必須有有效商品明細。');
-  var table=operatorTable_(ss,'product2',['Product_ID','Item_Name','Price']),byId={};
+  var table=operatorTable_(ss,'product',['Product_ID','Item_Name','Price']),byId={};
   items.forEach(function(item){
     var id=String(item.id||'').trim(),q=Number(item.qty),product=operatorFindProductRow_(table,id);
     if(!product)throw new Error('找不到商品：'+id);
@@ -4314,7 +4314,7 @@ function getOperatorReadSnapshotUncached_() {
   }).filter(function (row) { return !!row; });
 
   var productCounts=xiakaOrderCounts_(ss);
-  var products=operatorReadRows_(ss,'product2').map(function(row){return xiakaOperatorProduct_(row,productCounts);}).filter(Boolean);
+  var products=operatorReadRows_(ss,'product').map(function(row){return xiakaOperatorProduct_(row,productCounts);}).filter(Boolean);
 
   var settingRows = operatorReadRows_(ss, "Settings");
   var settingsMap = {};
@@ -4531,8 +4531,8 @@ function operatorWriteTodayOrderHours_(ss, payload, actor) {
 }
 
 
-/** product2 inventory, 261205_v60. Quantities are sales units after conversion. */
-var XIAKA_PRODUCT_SHEET_ = 'product2';
+/** product inventory, 261205_v60. Quantities are sales units after conversion. */
+var XIAKA_PRODUCT_SHEET_ = 'product';
 var XIAKA_PRODUCT2_INPUTS_ = ['Business_Date','Purchase_Order_Qty','Retained_Reprocess_Qty','Actual_Received_Qty','Adjusted_Final_Qty','Conversion_Factor','Inventory_Base_Unit'];
 var XIAKA_PRODUCT2_CALC_ = ['Supply_Subtotal','Online_Supply_Total','Online_Order_Gross_Qty','Index_Cancel_Qty','Operator_Cancel_Qty','Online_Occupied_Qty','Online_Available_Qty'];
 function xiakaDailyDate_() { return Utilities.formatDate(new Date(),'Asia/Taipei','yyyy-MM-dd'); }
@@ -4547,7 +4547,7 @@ function xiakaProductMap_(ss) {
   var table=xiakaProduct2Table_(ss), map={};
   table.rows.forEach(function(r){var id=String(r.Product_ID||'').trim();
     if(!id || ['商品編號','品項編號','Product_ID'].indexOf(id)>=0)return;
-    if(map[id])throw new Error('product2 商品編號重複：'+id);map[id]=r;
+    if(map[id])throw new Error('product 商品編號重複：'+id);map[id]=r;
   });return map;
 }
 function xiakaListed_(p) {
@@ -4568,7 +4568,7 @@ function xiakaRecalc_(r) {
   r.Online_Available_Qty=r.Online_Supply_Total===''?'':r.Online_Supply_Total-r.Online_Occupied_Qty;
   return r;
 }
-/** Orders / OrderItems are authoritative; product2 counter cells are rebuildable caches. */
+/** Orders / OrderItems are authoritative; product counter cells are rebuildable caches. */
 function xiakaOrderCounts_(ss) {
   var sources={},orders={},counts={};
   operatorReadRows_(ss,'Order_Audit_Log').forEach(function(a){
@@ -4730,14 +4730,14 @@ function xiakaArchiveInventory_(ss,r) {
   operatorWriteCells_(t.sheet,rowNumber,t.headers,values);
 }
 
-/** v62: opening quantities use displayed sales units, converted once into product2 base units. */
+/** v62: opening quantities use displayed sales units, converted once into product base units. */
 function xiakaOpeningSupplyPlan_(ss,date,inventory) {
   var t=xiakaProduct2Table_(ss), counts=xiakaOrderCounts_(ss),plan=[];
   Object.keys(inventory).forEach(function(id){
     var input=inventory[id]||{}, found=operatorFindProductRow_(t,id);
     if(!found)throw new Error('找不到商品：'+id);
     if(xiakaBlank_(input.incoming)&&xiakaBlank_(input.reserved))return;
-    if(!input.expectedInventory)throw new Error('請重新整理新版 operator 後再儲存；尚未同步 product2。');
+    if(!input.expectedInventory)throw new Error('請重新整理新版 operator 後再儲存；尚未同步 product。');
     XIAKA_PRODUCT2_INPUTS_.forEach(function(k){
       var current=k==='Business_Date'?operatorFormatDate_(found.row[k],'yyyy-MM-dd').slice(0,10):found.row[k];
       if(String(xiakaBlank_(current)?'':current)!==String(xiakaBlank_(input.expectedInventory[k])?'':input.expectedInventory[k]))throw new Error('商品 '+id+' 供應資料已更新，請重新載入再儲存。');
@@ -4769,6 +4769,7 @@ function xiakaApplyOpeningSupply_(ss,plan) {
     xiakaArchiveInventory_(ss,item.record);
   });
 }
+
 
 
 
