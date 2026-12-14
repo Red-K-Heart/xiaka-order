@@ -3599,7 +3599,10 @@ function handleOperatorAuthPost_(e) {
     var payload = JSON.parse((e.parameter && (e.parameter.operatorPayload || e.parameter.payload)) || "{}");
     state = String(payload.state || "");
     if (!/^[a-f0-9]{48}$/.test(state)) throw new Error("登入驗證狀態無效。");
+    var authStarted=Date.now();
     result = verifyOperatorGoogleCredential_(String(payload.credential || ""));
+    var authElapsed=Date.now()-authStarted;
+    if(payload.action==="bootstrap"){result.data=getOperatorScopedSnapshot_({scope:"bootstrap",date:payload.date});result.data._read.serverAuthMs=authElapsed;result.data._read.serverTotalMs=Date.now()-authStarted;}
   } catch (err) {
     result = { success: false, message: err && err.message ? err.message : "Google 登入驗證失敗。" };
   }
@@ -3650,10 +3653,13 @@ function handleOperatorReadPost_(e) {
     var payload = JSON.parse((e.parameter && (e.parameter.operatorPayload || e.parameter.payload)) || "{}");
     state = String(payload.state || "");
     if (!/^[a-f0-9]{48}$/.test(state)) throw new Error("讀取請求狀態無效。");
+    var authStarted=Date.now();
     var auth = verifyOperatorGoogleCredential_(String(payload.credential || ""));
+    var authElapsed=Date.now()-authStarted;
     if (!auth || !auth.success || !auth.user) throw new Error("帳號驗證失敗。");
     if (payload.action !== "readSnapshot") throw new Error("不支援的唯讀操作。");
-    result = { success: true, user: auth.user, data: getOperatorReadSnapshot_() };
+    result = { success: true, user: auth.user, data: payload.scope ? getOperatorScopedSnapshot_(payload) : getOperatorReadSnapshot_() };
+    if(result.data._read){result.data._read.serverAuthMs=authElapsed;result.data._read.serverTotalMs=Date.now()-authStarted;}
   } catch (err) {
     result = { success: false, message: err && err.message ? err.message : "讀取作業資料失敗。" };
   }
@@ -4265,13 +4271,13 @@ function operatorReadGrid_(sheet,name) {
   if(!Object.prototype.hasOwnProperty.call(XIAKA_OPERATOR_GRID_CACHE_,name))XIAKA_OPERATOR_GRID_CACHE_[name]=sheet.getDataRange().getValues();
   return XIAKA_OPERATOR_GRID_CACHE_[name];
 }
-function getOperatorReadSnapshot_() {
+function getOperatorReadSnapshot_(context) {
   var previous=XIAKA_OPERATOR_GRID_CACHE_;
   XIAKA_OPERATOR_GRID_CACHE_={};
-  try{return getOperatorReadSnapshotUncached_();}finally{XIAKA_OPERATOR_GRID_CACHE_=previous;}
+  try{return getOperatorReadSnapshotUncached_(context); }finally{XIAKA_OPERATOR_GRID_CACHE_=previous;}
 }
-function getOperatorReadSnapshotUncached_() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+function getOperatorReadSnapshotUncached_(context) {
+  var ss = context ? context.view : SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) throw new Error("無法取得此 GAS 綁定的試算表。");
 
   var orderItemsById = {};
@@ -4315,8 +4321,8 @@ function getOperatorReadSnapshotUncached_() {
     };
   }).filter(function (row) { return !!row; });
 
-  var productCounts=xiakaOrderCounts_(ss);
-  var products=operatorReadRows_(ss,'product').map(function(row){return xiakaOperatorProduct_(row,productCounts);}).filter(Boolean);
+  var productCounts=(!context||context.options.includeProducts)?xiakaOrderCounts_(ss):{};
+  var products=(!context||context.options.includeProducts)?operatorReadRows_(ss,'product').map(function(row){return xiakaOperatorProduct_(row,productCounts);}).filter(Boolean):[];
 
   var settingRows = operatorReadRows_(ss, "Settings");
   var settingsMap = {};
@@ -4449,7 +4455,7 @@ function getOperatorReadSnapshotUncached_() {
 
   return {
     orders: orders,
-    inventoryDaily: xiakaInventorySnapshot_(ss),
+    inventoryDaily: context ? undefined : xiakaInventorySnapshot_(ss),
     products: products,
     settings: {
       closed: statusValue === "CLOSED",
@@ -4471,15 +4477,19 @@ function getOperatorReadSnapshotUncached_() {
 }
 
 function operatorReadRows_(ss, sheetName) {
+  var readContext=XIAKA_OPERATOR_READ_CONTEXT_;
+  if(readContext&&Object.prototype.hasOwnProperty.call(readContext.rowObjects,sheetName))return readContext.rowObjects[sheetName];
   var sheet = ss.getSheetByName(sheetName);
   if (!sheet || sheet.getLastRow() < 2) return [];
   var values = operatorReadGrid_(sheet,sheetName);
   var headers = values[0].map(function (value) { return String(value || "").trim(); });
-  return values.slice(1).map(function (cells) {
+  var mapped=values.slice(1).map(function (cells) {
     var row = {};
     headers.forEach(function (header, index) { if (header) row[header] = cells[index]; });
     return row;
   }).filter(function (row) { return Object.keys(row).some(function (key) { return row[key] !== "" && row[key] !== null; }); });
+  if(readContext)readContext.rowObjects[sheetName]=mapped;
+  return mapped;
 }
 
 function operatorNormalizeWorkStatus_(value) {
@@ -4572,6 +4582,7 @@ function xiakaRecalc_(r) {
 }
 /** Orders / OrderItems are authoritative; product counter cells are rebuildable caches. */
 function xiakaOrderCounts_(ss) {
+  if(XIAKA_OPERATOR_READ_CONTEXT_&&XIAKA_OPERATOR_READ_CONTEXT_.orderCounts)return XIAKA_OPERATOR_READ_CONTEXT_.orderCounts;
   var sources={},orders={},counts={};
   operatorReadRows_(ss,'Order_Audit_Log').forEach(function(a){
     var id=String(a.Order_ID||'').trim();if(!id)return;
@@ -4598,7 +4609,7 @@ function xiakaOrderCounts_(ss) {
     var cancelled=[o.Order_Status,o.Work_Status].some(function(s){return ['已取消','取消','cancelled'].indexOf(String(s||'').trim().toLowerCase())>=0;});
     // Historical cancellations without a source record are grouped under operator.
     if(cancelled)counts[key][sources[id]==='index'?'Index_Cancel_Qty':'Operator_Cancel_Qty']+=q;
-  });return counts;
+  });if(XIAKA_OPERATOR_READ_CONTEXT_)XIAKA_OPERATOR_READ_CONTEXT_.orderCounts=counts;return counts;
 }
 function xiakaWithCounts_(r,counts) {
   var date=operatorFormatDate_(r.Business_Date,'yyyy-MM-dd').slice(0,10);
@@ -4777,3 +4788,72 @@ function xiakaApplyOpeningSupply_(ss,plan) {
 
 
 
+
+
+/** v78: fixed operational master; backups are never read as live data. */
+var XIAKA_MASTER_SPREADSHEET_ID_ = '1e7UfNG598B523Ux0RjhrbLtE9TfcFLtDsnGhGKZbR4Q';
+var XIAKA_OPERATOR_READ_CONTEXT_ = null;
+
+function xiakaReadRequest_(payload) {
+  var scope=String(payload.scope||'opening');
+  if(['bootstrap','opening','orders','settlement','settings','products'].indexOf(scope)<0)throw new Error('不支援的資料讀取範圍。');
+  var date=payload.date===undefined?xiakaDailyDate_():String(payload.date);
+  if(date!==''||scope!=='orders')xiakaDateMillis_(date);
+  return {scope:scope,date:date,includeProducts:scope==='bootstrap'||scope==='opening'||scope==='products'||scope==='settlement'||payload.includeProducts===true};
+}
+function xiakaScopedContext_(ss,options) {
+  var allowed={Orders:1,OrderItems:1,Order_Audit_Log:1};
+  if(options.scope==='settings')allowed={Settings:1,Business_Calendar:1};
+  if(options.includeProducts){allowed.product=1;allowed.Orders=1;allowed.OrderItems=1;allowed.Order_Audit_Log=1;}
+  if(['bootstrap','opening','settlement'].indexOf(options.scope)>=0){allowed.Settings=1;allowed.Business_Calendar=1;allowed.Daily_Settlements=1;allowed.Settlement_Inventory_Counts=1;}
+  if(options.scope==='settlement'){allowed.Expenses=1;allowed.Waste_Log=1;}
+  var ctx={options:options,grids:{},rowObjects:{},orderCounts:null,metrics:{gridReads:0,rangeReads:0,cellsRead:0,sheets:{}},ss:ss};
+  function rangeValues(sheet,r,c,n,m){ctx.metrics.rangeReads++;ctx.metrics.cellsRead+=n*m;return sheet.getRange(r,c,n,m).getValues();}
+  function grid(name){
+    if(Object.prototype.hasOwnProperty.call(ctx.grids,name))return ctx.grids[name];
+    var sheet=ss.getSheetByName(name);if(!sheet)return ctx.grids[name]=[];
+    var last=sheet.getLastRow(),width=sheet.getLastColumn();if(!last||!width)return ctx.grids[name]=[];
+    var smallGrid=last<=128?rangeValues(sheet,1,1,last,width):null;
+    var header=smallGrid?smallGrid[0]:rangeValues(sheet,1,1,1,width)[0],headers=header.map(function(h){return String(h||'').trim();}),wanted=null,key='';
+    if(name==='product')key='Product_ID';
+    else if(name==='Daily_Settlements'||name==='Settlement_Inventory_Counts'){key='Settlement_Date';wanted=[options.date];}
+    else if(name==='Expenses'){key='Date';wanted=[options.date];}
+    else if(name==='Waste_Log'){key=['Waste_Date','Waste_Date_Time','Date','Record_Date','Created_At','Waste_Time'].filter(function(k){return headers.indexOf(k)>=0;})[0]||'';wanted=[options.date];}
+    else if(name==='Orders'){
+      key='Pickup_Date';wanted=options.scope==='orders'&&options.date===''?null:[options.date];
+      if(wanted&&options.includeProducts){var p=grid('product'),di=p.length?p[0].indexOf('Business_Date'):-1;if(di>=0)p.slice(1).forEach(function(r){var d=operatorFormatDate_(r[di],'yyyy-MM-dd');if(/^\d{4}-\d{2}-\d{2}$/.test(d)&&wanted.indexOf(d)<0)wanted.push(d);});}
+    }else if(name==='OrderItems'||name==='Order_Audit_Log'){
+      key='Order_ID';var orders=grid('Orders'),oi=orders.length?orders[0].indexOf('Order_ID'):-1;wanted=oi<0?[]:orders.slice(1).map(function(r){return String(r[oi]||'');}).filter(Boolean);
+    }
+    var keyIndex=headers.indexOf(key),selected=[];
+    if(key&&keyIndex<0)throw new Error(name+' 缺少範圍定位欄位：'+key);
+    if(keyIndex<0||last<2||(wanted===null&&name!=='product')){
+      ctx.grids[name]=smallGrid||rangeValues(sheet,1,1,last,width);
+    }else{
+      var keys=smallGrid?smallGrid.slice(1).map(function(row){return [row[keyIndex]];}):rangeValues(sheet,2,keyIndex+1,last-1,1),lookup={};(wanted||[]).forEach(function(v){lookup[String(v)]=1;});
+      keys.forEach(function(row,i){var v=row[0],text=key==='Order_ID'?String(v||''):operatorFormatDate_(v,'yyyy-MM-dd');if(name==='product'?String(v||'').trim()!==''&&['Product_ID','品項編號','商品編號'].indexOf(String(v))<0:!!lookup[text])selected.push(i+2);});
+      var groups=[];selected.forEach(function(row){var g=groups[groups.length-1];if(g&&row-g.end<=4)g.end=row;else groups.push({start:row,end:row});});
+      if(groups.length>12)groups=[{start:selected[0],end:selected[selected.length-1]}];
+      var keep={};selected.forEach(function(n){keep[n]=1;});var out=[header];
+      if(smallGrid)selected.forEach(function(row){out.push(smallGrid[row-1]);});
+      else groups.forEach(function(g){rangeValues(sheet,g.start,1,g.end-g.start+1,width).forEach(function(row,i){if(keep[g.start+i])out.push(row);});});ctx.grids[name]=out;
+    }
+    ctx.metrics.gridReads++;ctx.metrics.sheets[name]={rows:ctx.grids[name].length,columns:width};return ctx.grids[name];
+  }
+  ctx.view={getSheetByName:function(name){if(!allowed[name])return null;var sheet=ss.getSheetByName(name);if(!sheet)return null;return {getLastRow:function(){return sheet.getLastRow();},getLastColumn:function(){return sheet.getLastColumn();},getRange:function(){return sheet.getRange.apply(sheet,arguments);},getDataRange:function(){return {getValues:function(){return grid(name);}};}};}};
+  return ctx;
+}
+function getOperatorScopedSnapshot_(payload) {
+  var started=Date.now(),options=xiakaReadRequest_(payload),ss=SpreadsheetApp.getActiveSpreadsheet();
+  if(!ss||ss.getId()!==XIAKA_MASTER_SPREADSHEET_ID_)throw new Error('作業頁未連接指定的營運主檔，已停止讀取。');
+  var ctx=xiakaScopedContext_(ss,options),previous=XIAKA_OPERATOR_READ_CONTEXT_,snapshot;
+  try{XIAKA_OPERATOR_READ_CONTEXT_=ctx;snapshot=getOperatorReadSnapshot_(ctx);}finally{XIAKA_OPERATOR_READ_CONTEXT_=previous;}
+  var result={},scope=options.scope;
+  if(options.includeProducts)result.products=snapshot.products.map(function(p){var inventory={};XIAKA_PRODUCT2_INPUTS_.concat(XIAKA_PRODUCT2_CALC_,['Sales_Unit']).forEach(function(k){inventory[k]=p.inventory[k]===undefined?'':p.inventory[k];});var item=Object.assign({},p,{inventory:inventory});delete item.description;return item;});
+  if(scope==='orders'){result.orders=snapshot.orders.filter(function(o){return !options.date||o.pickupDate===options.date;});}
+  if(['bootstrap','opening','settlement','settings'].indexOf(scope)>=0){result.settings=snapshot.settings;result.businessCalendar=snapshot.businessCalendar;}
+  if(scope==='bootstrap'||scope==='opening'||scope==='settlement'){result.openings=snapshot.openings;result.inventoryByDate={};if(snapshot.inventoryByDate[options.date])result.inventoryByDate[options.date]=snapshot.inventoryByDate[options.date];}
+  if(scope==='settlement'){result.settlements=snapshot.settlements;}
+  result._read={version:78,scope:scope,date:options.date,complete:true,generatedAt:new Date().toISOString(),serverReadMs:Date.now()-started,metrics:ctx.metrics};
+  return result;
+}
