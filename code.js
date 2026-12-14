@@ -2735,6 +2735,7 @@ function getCatalogRules() {
 
 
         if (
+          cell === "商品分類" ||
           cell === "分類名稱" ||
           cell === "Category_Name" ||
           cell === "Category Name"
@@ -2822,6 +2823,7 @@ function getCatalogRules() {
 
 
       if (
+        header === "商品分類" ||
         header === "分類名稱" ||
         header === "Category_Name" ||
         header === "Category Name"
