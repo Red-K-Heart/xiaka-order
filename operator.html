@@ -545,6 +545,7 @@
         return true;
       }
       function persistRemoteSnapshot(snapshot) {
+        snapshot={...(offlineSnapshotCache?.snapshot||{}),...snapshot};
         offlineSnapshotCache = {
           snapshot,
           operator: signedInOperator ? { name: signedInOperator.name, email: signedInOperator.email, role: signedInOperator.role } : null,
@@ -671,37 +672,112 @@
         return result;
       }
 
-      function requestOperatorSnapshot() {
-        const state = makeAuthState();
-        return requestOperatorResponse('operatorRead', { action: 'readSnapshot', credential: operatorCredential, state }).then(message => {
-          if (message?.type !== 'XIAKA_OPERATOR_READ' || message.state !== state) throw new Error('GAS 唯讀回覆格式錯誤');
-          if (!message.result?.success || !message.result.data) throw new Error(message.result?.message || 'GAS 拒絕讀取資料');
-          return message.result;
-        });
+      // v78: one fixed master, section/date-scoped reads and request-local UI state.
+      const sectionReads=new Map(), sectionStates=new Map(), sectionTickets=new Map();
+      const openingUiDrafts=(()=>{try{return JSON.parse(localStorage.getItem(STORAGE_KEY+':openingDraftsV78')||'{}')||{};}catch(_){return {};}})();
+      function persistOpeningUiDrafts(){try{localStorage.setItem(STORAGE_KEY+':openingDraftsV78',JSON.stringify(openingUiDrafts));}catch(_){}}
+      let readAuthEpoch=0, readWriteEpoch=0, readProductsDirty=false;
+      function operatorReadScope() {
+        const panel=$('.tab[aria-selected="true"]')?.getAttribute('aria-controls');
+        return ({ordersPanel:'orders',settlementPanel:'settlement',settingsPanel:'settings'})[panel]||'opening';
       }
-      async function refreshOrdersFromSheet() {
-        if (!signedInOperator || document.hidden || $('#ordersPanel').hidden || ordersRefreshInFlight) return;
-        ordersRefreshInFlight = true;
-        const operatorAtRequest = signedInOperator;
-        try {
-          const response = await requestOperatorSnapshot();
-          if (signedInOperator !== operatorAtRequest) return;
-          const pendingOrders = new Map((data.orders || []).filter(item => item?.pendingLocal).map(item => [String(item.id), item]));
-          data.orders = (Array.isArray(response.data.orders) ? response.data.orders : []).map(item => pendingOrders.get(String(item.id)) || item);
-          for (const [id, item] of pendingOrders) if (!data.orders.some(order => String(order.id) === id)) data.orders.unshift(item);
-          if (readOnlyData) readOnlyData.orders = data.orders;
-          persistRemoteSnapshot(response.data);
-          saveLocal();
-          renderOrders();
-          setConnectionBackground(false);
-        } catch (error) {
-          document.body.dataset.connectionState = 'disconnected';
-          $('#connectionStatus').textContent = '連線中斷・目前顯示上次資料';
-          console.warn('[Operator] 訂單自動更新失敗：', error.message);
-        } finally {
-          ordersRefreshInFlight = false;
+      function operatorScopeDate(scope) {
+        return scope==='orders'?$('#orderDate').value:($('#'+({settlement:'settlementDate',settings:'settingDate'}[scope]||'openingDate')).value||today);
+      }
+      function sectionKey(scope,date){return `${scope==='bootstrap'?'opening':scope}|${date}`;}
+      function sectionReady(scope,date){return sectionStates.get(sectionKey(scope,date))?.ready===true;}
+      function sectionProblem(scope,date){return sectionStates.get(sectionKey(scope,date))?.error;}
+      function captureOpeningUiDraft() {
+        const day=$('#openingDate').value||today;
+        if(!signedInOperator||offlineMode||!sectionReady('opening',day)||!canClose()||(isOpeningCompleted(data.openings[day])&&!openingEditMode))return;
+        openingUiDrafts[day]={floatAmount:$('#openingFloat').value,weather:$('#openingWeather').value,note:$('#openingNote').value,inventory:collectOpeningInventory()};
+        persistOpeningUiDrafts();
+      }
+      function mergeOperatorSection(snapshot,scope,date) {
+        if(scope==='bootstrap'&&!snapshot.orders){
+          const cached=offlineSnapshotCache?.snapshot?.orders||[];
+          const pending=(data.orders||[]).filter(o=>o.pendingLocal);
+          data.orders=[...cached.filter(o=>!pending.some(p=>p.id===o.id)),...pending];
+        }
+        readOnlyData=readOnlyData&&!readOnlyData.loading?readOnlyData:{};
+        for(const key of ['products','settings','businessCalendar','pickupSlots'])if(Object.prototype.hasOwnProperty.call(snapshot,key))readOnlyData[key]=snapshot[key];
+        for(const key of ['openings','settlements','inventoryByDate'])if(Object.prototype.hasOwnProperty.call(snapshot,key)){
+          readOnlyData[key]={...(readOnlyData[key]||{}),...snapshot[key]};
+          if(!snapshot[key][date])delete readOnlyData[key][date];
+        }
+        if(Array.isArray(snapshot.orders)){
+          const pending=new Map((data.orders||[]).filter(x=>x.pendingLocal).map(x=>[String(x.id),x]));
+          data.orders=snapshot.orders.map(x=>pending.get(String(x.id))||x);
+          for(const [id,x]of pending)if(!data.orders.some(o=>String(o.id)===id))data.orders.push(x);
+          readOnlyData.orders=data.orders;
+        }
+        if(snapshot.products)data.cachedProducts=snapshot.products;
+        if(snapshot.settings&&!data.pendingBusinessSettings)data.businessSettings=snapshot.settings;
+        if(snapshot.businessCalendar)data.cachedBusinessCalendar=snapshot.businessCalendar;
+        for(const key of ['openings','settlements'])if(Object.prototype.hasOwnProperty.call(snapshot,key)){
+          data[key]||={};const local=data[key][date];
+          for(const [day,record]of Object.entries(snapshot[key])){
+            const old=data[key][day];
+            data[key][day]=old?.pendingLocal?old:{...record,...(key==='openings'&&old?.pendingProductStatuses?{pendingProductStatuses:old.pendingProductStatuses}:{})};
+          }
+          if(!snapshot[key][date]&&!local?.pendingLocal&&!local?.pendingProductStatuses)delete data[key][date];
+        }
+        readOnlyData._read=snapshot._read||{version:0,scope,date};readOnlyData.loading=false;
+        persistRemoteSnapshot(readOnlyData);saveLocal();
+      }
+      function requestOperatorSnapshot(scope='opening',date=operatorScopeDate(scope),includeProducts=false) {
+        const epoch=readAuthEpoch,writeEpoch=readWriteEpoch,key=`${epoch}|${writeEpoch}|${scope}|${date}|${includeProducts}`;
+        if(sectionReads.has(key))return sectionReads.get(key);
+        const state=makeAuthState();
+        const promise=requestOperatorResponse('operatorRead',{action:'readSnapshot',scope,date,includeProducts,credential:operatorCredential,state}).then(message=>{
+          if(message?.type!=='XIAKA_OPERATOR_READ'||message.state!==state)throw new Error('GAS 唯讀回覆格式錯誤');
+          if(!message.result?.success||!message.result.data)throw new Error(message.result?.message||'GAS 拒絕讀取資料');
+          return {...message.result,_clientEpoch:epoch,_clientWriteEpoch:writeEpoch};
+        }).finally(()=>{if(sectionReads.get(key)===promise)sectionReads.delete(key);});
+        sectionReads.set(key,promise);return promise;
+      }
+      async function loadOperatorSnapshot(options={}) {
+        const scope=options.scope||operatorReadScope(),date=options.date===undefined?operatorScopeDate(scope):options.date;
+        if(!signedInOperator||!operatorCredential)return false;
+        if(!navigator.onLine){activateOfflineCache();return false;}
+        const key=sectionKey(scope,date),ticket=(sectionTickets.get(key)||0)+1,epoch=readAuthEpoch,writeEpoch=readWriteEpoch;
+        const alreadyReady=sectionReady(scope,date);
+        sectionTickets.set(key,ticket);sectionStates.set(key,{ready:alreadyReady,loading:true});
+        const started=options.startedAt===undefined?performance.now():options.startedAt;
+        if(!readOnlyData)readOnlyData={loading:true};
+        if(scope===operatorReadScope())renderOperatorSection(scope);
+        try{
+          const response=options.response||await requestOperatorSnapshot(scope,date,options.includeProducts===true||readProductsDirty||(!readOnlyData?.products&&scope==='orders'));
+          if(epoch!==readAuthEpoch||writeEpoch!==readWriteEpoch||sectionTickets.get(key)!==ticket)return false;
+          if(response._clientEpoch!==undefined&&(response._clientEpoch!==epoch||response._clientWriteEpoch!==writeEpoch))return false;
+          if(!options.background&&scope!=='bootstrap'&&date!==operatorScopeDate(scope))return false;
+          if(response.data._read&&(response.data._read.scope!==scope||response.data._read.date!==date))throw new Error('資料日期或範圍不符，請重新讀取');
+          mergeOperatorSection(response.data,scope,date);if(response.data.products)readProductsDirty=false;sectionStates.set(key,{ready:true,at:Date.now()});
+          offlineMode=false;setConnectionBackground(false);
+          $('#authUserStatus').textContent=`${signedInOperator.name||signedInOperator.email}・${signedInOperator.role}・已連線`;
+          const title=({bootstrap:'商品與開店',opening:'開店',orders:'訂單',settlement:'結算',settings:'設定',products:'商品'})[scope];
+          $('#connectionStatus').textContent=response.data._read?.version>=78?`試算表已連線・${title}讀取 ${((performance.now()-started)/1000).toFixed(1)} 秒・按需載入`:'試算表已連線・相容模式（後端尚未啟用按需讀取）';
+          $('#connectionNotice').textContent='商品與開店先載入；訂單、結算及歷史依頁面與日期讀取。本機草稿不會自動寫入試算表。';
+          if(scope==='bootstrap'){renderOperatorSection('opening');if(operatorReadScope()!=='opening'||operatorScopeDate('opening')!==date)void loadOperatorSnapshot();}
+          else if(scope===operatorReadScope()&&date===operatorScopeDate(scope))renderOperatorSection(scope);
+          startOrdersAutoRefresh();return true;
+        }catch(error){
+          if(epoch!==readAuthEpoch||sectionTickets.get(key)!==ticket)return false;
+          sectionStates.set(key,{ready:alreadyReady,error:error.message});
+          $('#connectionStatus').textContent='此區塊讀取失敗・保留其他已載入資料';
+          showToast(error.message);if(scope===operatorReadScope()&&date===operatorScopeDate(scope))renderOperatorSection(scope);return false;
         }
       }
+      function renderOperatorSection(scope) {
+        if(scope==='orders')renderOrders();else if(scope==='settlement')renderSettlement();else if(scope==='settings')renderSettings();else renderOpening();
+      }
+      async function refreshOrdersFromSheet() {
+        if(!signedInOperator||document.hidden||$('#ordersPanel').hidden)return;
+        // Identical simultaneous requests share one network promise; epochs block pre-write replies.
+        return loadOperatorSnapshot({scope:'orders'});
+      }
+      function requestActiveSection(){if(settingsEditMode&&operatorReadScope()==='settings'&&sectionReady('settings',operatorScopeDate('settings')))return;if(signedInOperator&&!offlineMode)return loadOperatorSnapshot();renderOperatorSection(operatorReadScope());}
+
       function startOrdersAutoRefresh() {
         clearInterval(ordersRefreshTimer);
         ordersRefreshTimer = setInterval(refreshOrdersFromSheet, 30000);
@@ -713,6 +789,7 @@
         return requestOperatorResponse('operatorWrite', payload).then(message => {
           if (message?.type !== 'XIAKA_OPERATOR_WRITE' || message.state !== state) throw new Error('GAS 寫入回覆格式錯誤');
           if (!message.result?.success) throw new Error(message.result?.message || 'GAS 拒絕更新訂單');
+          readWriteEpoch++;readProductsDirty=true;
           return message.result;
         });
       }
@@ -721,51 +798,12 @@
         return requestOperatorResponse('operatorWrite', { action: 'updateBusinessSettings', credential: operatorCredential, state, changes }).then(message => {
           if (message?.type !== 'XIAKA_OPERATOR_WRITE' || message.state !== state) throw new Error('GAS 寫入回覆格式錯誤');
           if (!message.result?.success) throw new Error(message.result?.message || 'GAS 拒絕更新營業設定');
+          readWriteEpoch++;readProductsDirty=true;
           return message.result;
         });
       }
-      async function loadOperatorSnapshot() {
-        const snapshotStarted=performance.now();
-        if (!navigator.onLine && offlineSnapshotCache?.snapshot) {
-          activateOfflineCache();
-          renderOrders(); renderOpening(); renderSettings(); renderSettlement();
-          return;
-        }
-        readOnlyData = { loading: true };
-        document.body.dataset.connectionState = 'connecting';
-        renderOrders(); renderOpening(); renderSettings(); renderSettlement();
-        $('#authUserStatus').textContent = `${signedInOperator.name || signedInOperator.email}・${signedInOperator.role}・讀取中`;
-        try {
-          const response = await requestOperatorSnapshot();
-          const localSettlements = data.settlements || {};
-          const localOpenings = data.openings || {};
-          readOnlyData = response.data;
-          data.orders = Array.isArray(response.data.orders) ? response.data.orders : [];
-          if (!data.pendingBusinessSettings) data.businessSettings = response.data.settings || data.businessSettings;
-          data.cachedProducts = Array.isArray(response.data.products) ? response.data.products : [];
-          data.cachedBusinessCalendar = Array.isArray(response.data.businessCalendar) ? response.data.businessCalendar : [];
-          data.settlements = { ...(response.data.settlements || {}), ...Object.fromEntries(Object.entries(localSettlements).filter(([, item]) => item?.pendingLocal)) };
-          data.openings = { ...(response.data.openings || {}), ...Object.fromEntries(Object.entries(localOpenings).filter(([, item]) => item?.pendingLocal || Object.keys(item?.pendingProductStatuses || {}).length > 0)) };
-          persistRemoteSnapshot(response.data);
-          saveLocal();
-          offlineMode = false;
-          setConnectionBackground(false);
-          $('#authUserStatus').textContent = `${signedInOperator.name || signedInOperator.email}・${signedInOperator.role}・已連線`;
-          $('#connectionStatus').textContent = `試算表已連線・商品讀取 ${((performance.now()-snapshotStarted)/1000).toFixed(1)} 秒・訂單每30秒更新`;
-        $('#connectionNotice').textContent = '訂單狀態可由作業頁更新；系統管理員與店長可修改營業規則。開店、結算與設定草稿會自動保存在本機，離線變更不會自動寫入試算表。';
-          renderOrders(); renderOpening(); renderSettings(); renderSettlement();
-          startOrdersAutoRefresh();
-          showToast(`已讀取 ${data.orders.length} 筆訂單與 ${(response.data.products || []).length} 項商品`);
-          return true;
-        } catch (error) {
-          document.body.dataset.connectionState = 'disconnected';
-          $('#connectionStatus').textContent = '尚未連線・資料讀取失敗';
-          $('#authUserStatus').textContent = `登入成功，資料讀取失敗：${error.message}`;
-          showToast('作業資料讀取失敗，請檢查 GAS 部署與 Staff_Accounts');
-          return false;
-        }
-      }
       function showAuthError(message) {
+        readAuthEpoch++;sectionStates.clear();
         clearTimeout(authTimeout); pendingAuthState = '';
         operatorCredential = '';
         document.body.dataset.connectionState = 'disconnected';
@@ -779,13 +817,15 @@
           showAuthError('請先設定測試用 GAS /exec 網址'); return;
         }
         document.body.dataset.connectionState = 'connecting';
+        readAuthEpoch++;sectionStates.clear();sectionTickets.clear();
+        const authBootstrapDate=$('#openingDate').value||today,authBootstrapStarted=performance.now();
         operatorCredential = response.credential;
         pendingAuthState = makeAuthState();
         $('#authUserStatus').textContent = restoring ? '正在恢復登入狀態…' : '正在由 GAS 驗證帳號與角色…';
         $('#googleSignIn').hidden = true;
         clearTimeout(authTimeout);
         authTimeout = setTimeout(() => showAuthError('登入驗證逾時，請重試'), 65000);
-        requestOperatorResponse('operatorAuth', { credential: response.credential, state: pendingAuthState }).then(message => {
+        requestOperatorResponse('operatorAuth', { action:'bootstrap', date:authBootstrapDate, credential: response.credential, state: pendingAuthState }).then(message => {
           if (!message || message.type !== 'XIAKA_OPERATOR_AUTH' || message.state !== pendingAuthState) return;
           clearTimeout(authTimeout); pendingAuthState = '';
           if (!message.result?.success || !message.result.user) {
@@ -799,7 +839,7 @@
           roleSelect.value = signedInOperator.role; roleSelect.disabled = true;
           $('#authUserStatus').textContent = `${signedInOperator.name || signedInOperator.email}・${signedInOperator.role}`;
           $('#authSignOut').hidden = false;
-          loadOperatorSnapshot();
+          loadOperatorSnapshot({scope:'bootstrap',date:authBootstrapDate,startedAt:authBootstrapStarted,...(message.result.data?{response:message.result}:{})});
         }).catch(error => showAuthError(error.message));
       }
       function initializeGoogleSignIn() {
@@ -979,6 +1019,7 @@
         const query = $('#orderSearch').value.trim().toLowerCase();
         const date = $('#orderDate').value;
         $('#unfinishedCount').textContent = data.orders.filter(order => ['pending', 'preparing'].includes(order.status)).length;
+        if(signedInOperator&&!offlineMode&&!sectionReady('orders',date)&&!productMode&&!calculatorMode){$('#orderCount').textContent='訂單載入中';$('#orderList').innerHTML='<div class="empty">'+escapeHtml(sectionProblem('orders',date)||'正在讀取此日期訂單…')+'</div>';return;}
         if (productMode) { $('#orderCount').textContent='現場計算(產品)模式';renderProductCalculator();return; }
         if (calculatorMode) {
           $('#orderCount').textContent = '現場計算(計算機)模式';
@@ -1137,6 +1178,7 @@
         $('#selectedDateSchedule').textContent = content.replace(new RegExp(`${lineStart}(?:營業日|公休日)`), `${lineStart}${$$('[data-business-day]:checked').some(input => input.value === weekdayCode) ? '營業日' : '公休日'}`);
       }
       function getOrderedQuantity(day, product) {
+        if(readOnlyData?._read?.version>=78){const c=readOnlyData.inventoryByDate?.[day]?.[product.id]||{};return (Number(c.reserved)||0)+(Number(c.sold)||0);}
         const name = String(product.name || '').trim();
         if (!name) return 0;
         return data.orders.filter(order => order.pickupDate === day && order.status !== 'cancelled').reduce((total, order) => {
@@ -1232,7 +1274,7 @@
         const day = $('#settingDate').value || today, settings = getDaySettings(day);
         const config = (readOnlyData && !readOnlyData.loading ? readOnlyData.settings : data.businessSettings) || {};
         const businessDays = Array.isArray(config.businessDays) ? config.businessDays : ['MON','TUE','WED','THU','FRI','SAT'];
-        const liveReady = !!readOnlyData && !readOnlyData.loading;
+        const liveReady = !!readOnlyData && !readOnlyData.loading && sectionReady('settings',day);
         const canEdit = canManageSchedule() && (!readOnlyData || (liveReady && !!signedInOperator));
         const parts = dateParts(day);
         $('#scheduleTargetDate').textContent = `目前檢視／設定日期：${day}（${parts.weekday}）`;
@@ -1298,10 +1340,11 @@
       function renderOpening() {
         renderOpeningHours();
         const day = $('#openingDate').value || today;
-        const record = data.openings[day];
+        const baseRecord=data.openings[day];
+        const record=openingUiDrafts[day]?{...(baseRecord||{}),...openingUiDrafts[day]}:baseRecord;
         const completed = isOpeningCompleted(record);
         const editingCompleted = completed && openingEditMode;
-        const locked = !canClose() || (completed && !openingEditMode);
+        const locked = !canClose() || (completed && !openingEditMode) || (!!signedInOperator&&!offlineMode&&!sectionReady('opening',day));
         $('#openingBadge').textContent = record ? ({ draft:'草稿', completed:'已完成開店' }[record.status] || '草稿') : '尚未建立';
         $('#openingBadge').className = `badge ${record?.status === 'completed' ? 'completed' : 'pending'}`;
         $('#openingFloat').value = record?.floatAmount ?? '';
@@ -1332,7 +1375,7 @@
         $('#editOpening').disabled = !completed || !canClose() || openingEditMode;
         $('#cancelOpeningEdit').hidden = !editingCompleted;
         $('#cancelOpeningEdit').disabled = !editingCompleted;
-        $('#openingMeta').textContent = record
+        $('#openingMeta').textContent = signedInOperator&&!offlineMode&&!sectionReady('opening',day)?(sectionProblem('opening',day)||'此日期開店資料載入中，尚不可儲存'):record
           ? `最後儲存：${record.updatedAt ? new Date(record.updatedAt).toLocaleString('zh-TW') : '—'} ・操作人：${record.actor || '—'}${record.pendingLocal ? ' ・離線待同步' : ''}`
           : readOnlyData ? '儲存草稿或完成開店後，資料會寫入正式試算表。' : '開店資料只儲存在此瀏覽器。';
       }
@@ -1445,6 +1488,7 @@
         settlementDirty=false;
       }
       function saveOpening(status) {
+        if(signedInOperator&&!offlineMode&&!sectionReady('opening',$('#openingDate').value||today))return showToast('請先完成此日期的開店資料讀取');
         if (!signedInOperator || !operatorCredential || !readOnlyData || readOnlyData.loading || offlineMode || document.body.dataset.connectionState!=='connected') {
           persistOpeningDraft();return showToast('尚未登入或連線，資料僅保留本機草稿，未寫入試算表或 product。');
         }
@@ -1466,10 +1510,11 @@
           if (!signedInOperator || !operatorCredential) return showToast('請先登入作業帳號');
           $('#saveOpeningDraft').disabled = true; $('#completeOpening').disabled = true;
           requestOperatorWrite('saveOpening', null, changes).then(async result => {
+            if(data.openings[day])data.openings[day]={...data.openings[day],pendingLocal:false};
             const productStatuses = changes.productStatuses || {};
             if (Object.keys(productStatuses).length) {
               // 開店主檔寫入成功後，重新讀取 product.Status 並逐項核對。
-              if(!await loadOperatorSnapshot())throw new Error('開店已送出，但讀回失敗；請重新載入核對，勿重複送出。');
+              if(!await loadOperatorSnapshot({scope:'opening',date:day}))throw new Error('開店已送出，但讀回失敗；請重新載入核對，勿重複送出。');
               const products = readOnlyData?.products || [];
               for (const [productId, change] of Object.entries(productStatuses)) {
                 const product = products.find(item => String(item.id) === String(productId));
@@ -1481,7 +1526,7 @@
                 if (currentStatus !== expectedStatus) throw new Error(`開店資料已儲存，但商品「${getSpreadsheetItemName(product)}」狀態已被其他人修改；請重新載入後確認。`);
                 await requestOperatorWrite('updateProductStatus', null, { productId, status: desiredStatus, expectedStatus: currentStatus });
               }
-              if(!await loadOperatorSnapshot())throw new Error('開店已送出，但讀回失敗；請重新載入核對，勿重複送出。');
+              if(!await loadOperatorSnapshot({scope:'opening',date:day}))throw new Error('開店已送出，但讀回失敗；請重新載入核對，勿重複送出。');
               for (const [productId, change] of Object.entries(productStatuses)) {
                 const product = (readOnlyData?.products || []).find(item => String(item.id) === String(productId));
                 if (String(product?.listingStatus ?? '').trim() !== String(change.status || '').trim()) {
@@ -1489,7 +1534,7 @@
                 }
               }
             } else {
-              if(!await loadOperatorSnapshot())throw new Error('開店已送出，但讀回失敗；請重新載入核對，勿重複送出。');
+              if(!await loadOperatorSnapshot({scope:'opening',date:day}))throw new Error('開店已送出，但讀回失敗；請重新載入核對，勿重複送出。');
             }
             for(const [id,input] of Object.entries(inventory)) {
               if(input.incoming==='' && input.reserved==='')continue;
@@ -1512,6 +1557,7 @@
               data.openings[day] = savedOpening;
               saveLocal();
             }
+            delete openingUiDrafts[day];persistOpeningUiDrafts();openingDirty=false;
             openingEditMode = false;
             showToast(day<actualTaipeiDay()?`歷史開店資料已寫入試算表，${result.historySynced} 項貨量已核對；現用 product 保留。`:`開店資料已寫入試算表；${result.product2Synced} 項供應量已同步並核對 product。`);
           }).catch(error => showToast(error.message)).finally(renderOpening);
@@ -1600,15 +1646,22 @@
         renderCashReconciliation();
         ['cashSales','linePaySales','linePayRefund','cashRefund','cashRemoved','countedCash','financeNote'].forEach(id => { $('#'+id).disabled = !canClose() || record?.financeStatus === 'closed'; });
         ['wasteAmount','settlementNote'].forEach(id=>$('#'+id).disabled=!canClose()||record?.status==='closed');
+        if(signedInOperator&&!offlineMode&&!sectionReady('settlement',day)){
+          $('#settlementMeta').textContent=sectionProblem('settlement',day)||'此日期結算資料載入中，尚不可儲存';
+          ['saveDraft','closeSettlement','saveFinancialDraft','closeFinancialSettlement','reopenSettlement','reopenFinancialSettlement'].forEach(id=>$('#'+id).disabled=true);
+          document.querySelectorAll('[data-add-expense-category]').forEach(el=>el.disabled=true);
+          $$('#settlementPanel input, #settlementPanel textarea, #settlementPanel select').forEach(el=>{if(el.id!=='settlementDate')el.disabled=true;});
+        }
       }
       async function saveLedger(changes,finance) {
+        if(signedInOperator&&!offlineMode&&!sectionReady('settlement',changes.date))return showToast('請先完成此日期的結算資料讀取');
         const day=changes.date, old=data.settlements[day]||{}, cache=finance?financialSettlementDrafts:inventorySettlementDrafts;
         const buttons=finance?['saveFinancialDraft','closeFinancialSettlement']:['saveDraft','closeSettlement'];
         if(!canClose())return;
         if(readOnlyData&&!offlineMode){
           if(!signedInOperator||!operatorCredential)return showToast('請先登入作業帳號');
           buttons.forEach(id=>$('#'+id).disabled=true);
-          try { await requestOperatorWrite(finance?'saveFinancialSettlement':'saveSettlement',null,changes); delete cache[day]; await loadOperatorSnapshot();showToast(finance?'收支帳已獨立寫入試算表':'商品盤點已獨立寫入試算表'); }
+          try { await requestOperatorWrite(finance?'saveFinancialSettlement':'saveSettlement',null,changes); delete cache[day];if(data.settlements[day])data.settlements[day]={...data.settlements[day],pendingLocal:false};if(!await loadOperatorSnapshot({scope:'settlement',date:day}))throw new Error('已送出結算，但讀回尚未確認；請重新讀取，勿重複送出。');showToast(finance?'收支帳已獨立寫入試算表':'商品盤點已獨立寫入試算表'); }
           catch(error){showToast(error.message);}finally{renderSettlement();}
           return;
         }
@@ -1655,14 +1708,13 @@
       window.addEventListener('online', updateNetworkMode);
       window.addEventListener('pagehide', () => { if (openingDirty) persistOpeningDraft(); if (settlementDirty) persistSettlementDraft(); saveLocal(); });
       ['input','change'].forEach(type => {
-        $('#openingPanel').addEventListener(type, event => { if (event.target.matches('input,select,textarea') && !['openingOrderOpenTime','openingOrderCloseTime'].includes(event.target.id)) scheduleDraftSave('opening'); });
+        $('#openingPanel').addEventListener(type, event => { if (event.target.matches('input,select,textarea') && !['openingDate','openingOrderOpenTime','openingOrderCloseTime'].includes(event.target.id)) {captureOpeningUiDraft();scheduleDraftSave('opening');} });
         $('#settlementPanel').addEventListener(type, event => { if(event.target.id!=='settlementDate'&&event.target.matches('input,select,textarea,[data-expense-field]')) {captureSettlementDraft(!!event.target.closest('#financeLedgerSection'));scheduleDraftSave('settlement');} });
       });
       $$('.tab').forEach(tab => tab.addEventListener('click', () => {
         $$('.tab').forEach(item => item.setAttribute('aria-selected', String(item === tab)));
         $$('.panel').forEach(panel => { panel.hidden = panel.id !== tab.getAttribute('aria-controls'); });
-        if (tab.getAttribute('aria-controls') === 'ordersPanel') refreshOrdersFromSheet();
-        if (tab.getAttribute('aria-controls') === 'openingPanel') renderOpening();
+        requestActiveSection();
       }));
       document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshOrdersFromSheet(); });
       $$('.chip').forEach(button => button.addEventListener('click', () => {
@@ -1680,7 +1732,7 @@
       $('#saveProductLinePay').addEventListener('click',()=>saveProductOrder('line_pay'));
       $('#saveOnsiteOrder').addEventListener('click', () => saveOnsiteOrder('cash'));
       $('#saveOnsiteLinePay').addEventListener('click', () => saveOnsiteOrder('line_pay'));
-      $('#orderSearch').addEventListener('input', renderOrders); $('#orderDate').addEventListener('change', renderOrders);
+      $('#orderSearch').addEventListener('input', renderOrders); $('#orderDate').addEventListener('change',()=>requestActiveSection());
       $('#orderList').addEventListener('click', event => {
         const button = event.target.closest('[data-action]'); if (!button) return;
         const id = button.dataset.id, action = button.dataset.action;
@@ -1700,9 +1752,9 @@
         try { await requestOperatorWrite('updateOrderDetails', order, changes); $('#editDialog').close(); showToast('訂單資料已更新'); await loadOperatorSnapshot(); }
         catch (error) { showToast(error.message); }
       });
-      $('#openingDate').value = today; $('#settingDate').value = today; $('#settlementDate').value = today; $('#orderDate').value = '';
-      $('#openingDate').addEventListener('change', () => { openingEditMode = false; openingHoursEditing = false; renderOpening(); });
-      $('#settingDate').addEventListener('change', renderSettings);
+      $('#openingDate').value = today; $('#settingDate').value = today; $('#settlementDate').value = today; $('#orderDate').value = today;
+      $('#openingDate').addEventListener('change', () => { openingEditMode = false; openingHoursEditing = false; requestActiveSection(); });
+      $('#settingDate').addEventListener('change',()=>requestActiveSection());
       $('#businessDateOptions').addEventListener('click', event => {
         const button = event.target.closest('[data-business-date]'); if (!button) return;
         const day = button.dataset.businessDate;
@@ -1712,7 +1764,7 @@
           testClockOverride = { ...testClockOverride, date: day, digits: `${compactDate}${String(testClockOverride.hour).padStart(2,'0')}${String(testClockOverride.minute).padStart(2,'0')}` };
           $('#testClockInput').value = testClockOverride.digits;
         }
-        renderSettings();
+        requestActiveSection();
       });
       $$('[data-business-day]').forEach(input => input.addEventListener('change', refreshBusinessDayEditor));
       const updatePickupPreview = () => {
@@ -1865,14 +1917,15 @@
           renderOpening();
         }
       });
-      $('#cancelOpeningEdit').addEventListener('click', () => { openingEditMode = false; renderOpening(); });
+      $('#cancelOpeningEdit').addEventListener('click', () => { delete openingUiDrafts[$('#openingDate').value||today];persistOpeningUiDrafts(); openingDirty=false; openingEditMode = false; renderOpening(); });
       $('#completeOpening').addEventListener('click', () => {
         if (confirm(`確認完成 ${$('#openingDate').value || today} 的開店作業？完成後欄位會鎖定，可再按「修改開店資料」調整。`)) saveOpening('completed');
       });
-      $('#settlementDate').addEventListener('change', renderSettlement);
+      $('#settlementDate').addEventListener('change',()=>requestActiveSection());
       $('#authSignOut').addEventListener('click', () => {
         clearInterval(ordersRefreshTimer); ordersRefreshTimer = null;
         clearPersistedAuthSession();
+        readAuthEpoch++;readWriteEpoch++;sectionStates.clear();sectionTickets.clear();pendingAuthState='';clearTimeout(authTimeout);
         signedInOperator = null; operatorCredential = ''; readOnlyData = null; data = JSON.parse(JSON.stringify(sample));
         roleSelect.disabled = false; roleSelect.value = '店長';
         if (window.google?.accounts?.id) google.accounts.id.disableAutoSelect();
@@ -1885,7 +1938,7 @@
       $('#saveDraft').addEventListener('click', () => saveSettlement('draft'));
       document.querySelectorAll('[data-add-expense-category]').forEach(button=>button.addEventListener('click',()=>{
         const day=$('#settlementDate').value||today,record=data.settlements[day];
-        if(!canClose()||record?.financeStatus==='closed')return;
+        if(!canClose()||record?.financeStatus==='closed'||(signedInOperator&&!offlineMode&&!sectionReady('settlement',day)))return;
         settlementExpenseDrafts.push({category:button.dataset.addExpenseCategory,name:'',amount:'',note:'',paymentSource:'錢櫃現金',allocationStart:day,allocationEnd:day});
         renderExpenseLedger(record);captureSettlementDraft(true);scheduleDraftSave('settlement');
       }));
@@ -1949,6 +2002,7 @@
   </script>
 </body>
 </html>
+
 
 
 
