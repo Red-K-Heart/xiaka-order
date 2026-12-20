@@ -248,7 +248,7 @@
       </div>
       <div class="section">
         <div class="section-title"><h3>進貨盤點</h3><span class="muted">保留數量為庫存；已訂數量依未取消線上訂單統計</span></div>
-        <p class="muted">進貨與保留數量依品名旁的銷售單位輸入；儲存時依換算係數同步 product 的實際取得貨量與現場增減量。空白不覆蓋，填 0 表示確認為 0。</p>
+        <p class="muted">進貨與保留數量依品名旁的原規格基準份輸入（雙價商品以 product 原售價份量為1份）；儲存時依換算係數同步 product 的實際取得貨量與現場增減量。空白不覆蓋，填 0 表示確認為 0。</p>
         <div id="openingInventoryList"></div>
       </div>
       <div class="section">
@@ -371,7 +371,7 @@
         <div class="field"><label for="settlementDate">日期</label><input class="input" id="settlementDate" type="date"></div>
         <div class="section">
           <div class="section-title"><h3>商品數量盤點</h3><span class="muted">輸入今日銷售、報廢、庫存與預計採購量</span></div>
-          <p class="muted">賣出數量是今日售出；報廢數量是報廢品；保留數量是收攤實際剩貨；下單備貨是預計向工廠叫料或採購的量。網購剩餘可訂量不等於收攤實際剩貨。</p>
+          <p class="muted">賣出數量是今日售出；報廢數量是報廢品；保留數量是收攤實際剩貨；下單備貨是預計向工廠叫料或採購的量。網購剩餘可訂量不等於收攤實際剩貨。雙價商品的貨量統一為原規格基準份，並非30／50元包裝份數。</p>
           <div id="settlementInventoryList"></div>
         </div>
         <div class="field"><label for="wasteAmount">報廢成本</label><input class="input money" id="wasteAmount" inputmode="decimal" placeholder="0"></div>
@@ -947,11 +947,12 @@
       function productCalcItems(tokens) {
         const byId = new Map();
         for (const token of tokens) {
-          const current = byId.get(token.id) || { id:token.id,name:token.name,price:token.price,qty:0 };
+          const key=token.id+'|'+(token.optionId||'');
+          const current = byId.get(key) || { id:token.id,optionId:token.optionId||'',name:token.name,price:token.price,qty:0 };
           if (current.price !== token.price) throw new Error('同一商品售價已變更，請清除後重新選購。');
           current.qty += token.sign;
           if (current.qty < 0) throw new Error('此商品尚無可扣除的數量。');
-          byId.set(token.id,current);
+          byId.set(key,current);
         }
         return [...byId.values()].filter(item=>item.qty>0);
       }
@@ -961,7 +962,9 @@
         return cents/100;
       }
       function productCalcProducts() {
-        return readOnlyData?.products || data.cachedProducts || [];
+        return (readOnlyData?.products || data.cachedProducts || []).flatMap(p=>p.hasOptions
+          ? (p.options||[]).map(o=>({...p,price:o.price,optionId:o.id,calcKey:p.id+'|'+o.id,itemName:(p.itemName||p.name)+'【'+o.name+'】'}))
+          : [{...p,calcKey:p.id}]);
       }
       function renderProductCalculator() {
         const items=productCalcItems(productCalcTokens),total=productCalcTotal(items);
@@ -972,7 +975,7 @@
         const products=productCalcProducts();
         $('#productCalculatorGrid').innerHTML=products.length?products.map(product=>{
           const valid=Number.isFinite(product.price)&&product.price>=0;
-          return `<button class="calculator-key ${items.some(i=>i.id===product.id)?'is-selected':''}" type="button" data-product-calc-id="${escapeHtml(product.id)}" ${onsiteSaving||!valid?'disabled':''}><span>${escapeHtml(product.itemName||product.name)}</span><strong>${valid?money(product.price):'待載入價格'}</strong></button>`;
+          return `<button class="calculator-key ${items.some(i=>i.id===product.id&&(i.optionId||'')===(product.optionId||''))?'is-selected':''}" type="button" data-product-calc-id="${escapeHtml(product.calcKey)}" ${onsiteSaving||!valid?'disabled':''}><span>${escapeHtml(product.itemName||product.name)}</span><strong>${valid?money(product.price):'待載入價格'}</strong></button>`;
         }).join(''):'<p class="muted">請登入並連線載入商品。</p>';
         $('#productCalculatorPanel').querySelectorAll('[data-product-calc-key]').forEach(button=>{button.disabled=onsiteSaving;if(['plus','minus'].includes(button.dataset.productCalcKey))button.setAttribute('aria-pressed',String(productCalcSign===(button.dataset.productCalcKey==='minus'?-1:1)));});
         ['saveProductCash','saveProductLinePay'].forEach(id=>{$('#'+id).disabled=onsiteSaving||!signedInOperator||offlineMode||!readOnlyData||readOnlyData.loading||total<=0;});
@@ -982,9 +985,9 @@
         if(onsiteSaving)return;
         productCalcMessage='';
         if(id){
-          const product=productCalcProducts().find(p=>p.id===id);
+          const product=productCalcProducts().find(p=>p.calcKey===id);
           if(!product||!Number.isFinite(product.price)||product.price<0)return showToast('此商品尚未載入有效售價。');
-          const token={id:product.id,name:product.itemName||product.name,price:product.price,sign:productCalcSign};
+          const token={id:product.id,optionId:product.optionId||'',name:product.itemName||product.name,price:product.price,sign:productCalcSign};
           try{productCalcItems([...productCalcTokens,token]);}catch(error){return showToast(error.message);}
           productCalcTokens.push(token);productCalcSign=1;productCalcEquals=false;
         }else if(key==='clear'){productCalcTokens=[];productCalcSign=1;productCalcEquals=false;}
@@ -1632,7 +1635,7 @@
             const wasteQty = autoCounts.waste ?? row.waste ?? 0;
             const disabled = !canClose() || record?.status === 'closed' ? 'disabled' : '';
             const formulaDisabled = (!!readOnlyData && !offlineMode) || disabled;
-            return `<div class="inventory-product" data-product-id="${escapeHtml(item.id)}">${escapeHtml(itemName)}</div><div><input class="inventory-value" type="number" min="0" step="1" inputmode="numeric" placeholder="0" data-settlement-sold value="${soldQty}" aria-label="${escapeHtml(itemName)}賣出數量" ${formulaDisabled ? 'disabled' : ''}></div><div><input class="inventory-value" type="number" min="0" step="1" inputmode="numeric" placeholder="0" data-settlement-waste value="${wasteQty}" aria-label="${escapeHtml(itemName)}報廢數量" ${formulaDisabled ? 'disabled' : ''}></div><div><input class="inventory-value" type="number" min="0" step="1" inputmode="numeric" value="${row.reserved ?? inventoryCounts[item.id] ?? (Number(item.quantity) || 0)}" data-settlement-reserved aria-label="${escapeHtml(itemName)}保留數量" ${disabled}></div><div><input class="inventory-value" type="number" min="0" step="1" inputmode="numeric" placeholder="0" data-settlement-order value="${row.orderPrep ?? ''}" aria-label="${escapeHtml(itemName)}下單備貨" ${disabled}></div>`;
+            return `<div class="inventory-product" data-product-id="${escapeHtml(item.id)}">${escapeHtml(itemName)}</div><div><input class="inventory-value" type="number" min="0" step="any" inputmode="decimal" placeholder="0" data-settlement-sold value="${soldQty}" aria-label="${escapeHtml(itemName)}賣出數量" ${formulaDisabled ? 'disabled' : ''}></div><div><input class="inventory-value" type="number" min="0" step="any" inputmode="decimal" placeholder="0" data-settlement-waste value="${wasteQty}" aria-label="${escapeHtml(itemName)}報廢數量" ${formulaDisabled ? 'disabled' : ''}></div><div><input class="inventory-value" type="number" min="0" step="any" inputmode="decimal" value="${row.reserved ?? inventoryCounts[item.id] ?? (Number(item.quantity) || 0)}" data-settlement-reserved aria-label="${escapeHtml(itemName)}保留數量" ${disabled}></div><div><input class="inventory-value" type="number" min="0" step="any" inputmode="decimal" placeholder="0" data-settlement-order value="${row.orderPrep ?? ''}" aria-label="${escapeHtml(itemName)}下單備貨" ${disabled}></div>`;
           }).join('')}</div></div>`
           : '<div class="empty">此日期沒有商品資料</div>';
         if (record) {
@@ -2018,6 +2021,7 @@
   </script>
 </body>
 </html>
+
 
 
 
