@@ -1263,10 +1263,12 @@ function loadProductsFromGas(successCallback, errorCallback) {
             id: String(id).trim(),
             name: String(name).trim(),
             price,
+            hasOptions: lowerKeys['has_options'] === true,
+            options: Array.isArray(lowerKeys['options']) ? lowerKeys['options'] : [],
             rating: String(rating ?? '').trim(),
             description: String(description ?? '').trim(),
             inventoryManaged: lowerKeys['inventory_managed'] === true || Object.prototype.hasOwnProperty.call(lowerKeys, 'online_available_qty'),
-            availableQty: Math.max(0, Math.floor(Number(lowerKeys['online_available_qty']) || 0)),
+            availableQty: Math.max(0, Number(lowerKeys['online_available_qty']) || 0),
             unit: String(lowerKeys['sales_unit'] || lowerKeys['unit'] || '份')
           };
 
@@ -1394,7 +1396,7 @@ function loadProductsFromGas(successCallback, errorCallback) {
     // ============================================================
 
     function isProductOrderable(item) {
-      return !item.inventoryManaged || item.availableQty > 0;
+      return !item.inventoryManaged || (item.hasOptions ? item.options.some(o=>o.availableQty>0) : item.availableQty>=1);
     }
 
     function productRatingScore(item) {
@@ -1473,15 +1475,20 @@ function loadProductsFromGas(successCallback, errorCallback) {
               <h3 class="text-lg font-black text-gray-800 leading-tight mb-1.5 pt-0.5">${item.name}</h3>
               ${item.rating ? `<div class="text-xs text-amber-700 font-bold mb-1">${escapeProductText(item.rating)}</div>` : ''}
               ${item.description ? `<p class="text-xs text-gray-600 leading-snug mb-2">${escapeProductText(item.description)}</p>` : ''}
-              <div class="text-red-600 font-black text-base">$${item.price}</div>
+              <div class="text-red-600 font-black text-base">$${item.hasOptions ? item.options.map(o=>o.price).join('/') : item.price}</div>
               ${orderable ? '' : '<div class="text-xs text-gray-600 font-bold mt-1">暫無可訂數量</div>'}
             </div>
 
-            <div class="mt-3 flex items-center justify-between bg-amber-50 rounded-xl p-1 border border-amber-200">
-              <button onclick="updateQty('${item.id}', -1)" class="w-8 h-8 rounded-lg bg-white shadow text-amber-900 font-black text-lg flex items-center justify-center active:scale-95 text-xl">-</button>
-              <span id="qty-${item.id}" class="font-black text-lg text-amber-950 px-1">${qty}</span>
-              <button onclick="updateQty('${item.id}', 1)" ${orderable ? '' : 'disabled aria-disabled="true"'} class="w-8 h-8 rounded-lg bg-amber-600 shadow text-white font-black text-lg flex items-center justify-center active:scale-95 text-xl disabled:cursor-not-allowed disabled:bg-gray-400">+</button>
-            </div>
+            ${productChoices(item).map(choice=>{
+              const key=choice.key,qty=cart[key]||0,canAdd=canAddCartChoice(key);
+              return `<div class="mt-3 flex items-center justify-between bg-amber-50 rounded-xl p-1 border border-amber-200">
+                ${item.hasOptions?`<span class="text-xs font-bold text-amber-900">$${choice.price}</span>`:''}
+                <button onclick="updateQty('${key}', -1)" aria-label="減少${escapeProductText(choice.name)}" class="w-8 h-8 rounded-lg bg-white shadow text-amber-900 font-black text-lg flex items-center justify-center active:scale-95 text-xl">-</button>
+                <span id="qty-${key}" class="font-black text-lg text-amber-950 px-1">${qty}</span>
+                <button onclick="updateQty('${key}', 1)" aria-label="增加${escapeProductText(choice.name)}" ${canAdd?'':'disabled aria-disabled="true"'} class="w-8 h-8 rounded-lg bg-amber-600 shadow text-white font-black text-lg flex items-center justify-center active:scale-95 text-xl disabled:cursor-not-allowed disabled:bg-gray-400">+</button>
+              </div>`;
+            }).join('')}
+
           `;
 
 
@@ -1497,41 +1504,31 @@ function loadProductsFromGas(successCallback, errorCallback) {
     // 購物車
     // ============================================================
 
-    function updateQty(id, change) {
-
-      const current =
-        cart[id] || 0;
-
-      const updated =
-        current + change;
-      const selectedProduct = rawProducts.find(p => p.id === id);
-      if (!selectedProduct) return;
-      if (selectedProduct?.inventoryManaged && updated > selectedProduct.availableQty) {
-        alert(`此商品目前最多可訂 ${selectedProduct.availableQty} ${selectedProduct.unit}，請重新整理確認庫存。`);
-        return;
-      }
-
-
-      if (updated <= 0) {
-        delete cart[id];
-      } else {
-        cart[id] = updated;
-      }
-
-
-      const qtyElem =
-        document.getElementById(`qty-${id}`);
-
-
-      if (qtyElem) {
-        qtyElem.innerText =
-          cart[id] || 0;
-      }
-
-
-      updateTotalSummary();
+    function productChoices(product) {
+      if(!product.hasOptions)return [{...product,key:product.id,numerator:1,denominator:1}];
+      return product.options.map(o=>({...product,...o,id:product.id,optionId:o.id,key:product.id+'|'+o.id,name:product.name+'【'+o.name+'】'}));
     }
-
+    function cartProduct(key) {
+      const id=String(key).split('|')[0],product=rawProducts.find(p=>p.id===id);
+      return product?productChoices(product).find(c=>c.key===key):null;
+    }
+    function cartProductTicks(productId, changedKey, changedQuantity) {
+      let ticks=0;
+      const keys=new Set(Object.keys(cart));if(changedKey)keys.add(changedKey);
+      keys.forEach(key=>{const c=cartProduct(key);if(c&&c.id===productId){const q=key===changedKey?changedQuantity:cart[key];ticks+=(q||0)*c.numerator*(15/c.denominator);}});
+      return ticks;
+    }
+    function canAddCartChoice(key) {
+      const choice=cartProduct(key);if(!choice)return false;
+      return !choice.inventoryManaged||cartProductTicks(choice.id,key,(cart[key]||0)+1)<=Math.round(rawProducts.find(p=>p.id===choice.id).availableQty*15);
+    }
+    function updateQty(id, change) {
+      const selectedProduct=cartProduct(id);if(!selectedProduct)return;
+      const updated=Math.max(0,(cart[id]||0)+change);
+      if(change>0&&!canAddCartChoice(id)){alert('此商品兩種份量共用的剩餘可訂量不足，請調整數量。');return;}
+      if(updated===0)delete cart[id];else cart[id]=updated;
+      renderProducts();updateTotalSummary();
+    }
 
     function updateTotalSummary() {
 
@@ -1546,9 +1543,7 @@ function loadProductsFromGas(successCallback, errorCallback) {
 
 
         const item =
-          rawProducts.find(
-            p => p.id === id
-          );
+          cartProduct(id);
 
 
         if (item) {
@@ -1613,9 +1608,7 @@ function loadProductsFromGas(successCallback, errorCallback) {
       keys.forEach(id => {
 
         const item =
-          rawProducts.find(
-            p => p.id === id
-          );
+          cartProduct(id);
 
 
         if (!item) return;
@@ -1850,7 +1843,7 @@ function loadProductsFromGas(successCallback, errorCallback) {
 
       Object.keys(cart).forEach(id => {
 
-        const item = rawProducts.find(p => p.id === id);
+        const item = cartProduct(id);
 
         if (item) {
 
@@ -1861,6 +1854,7 @@ function loadProductsFromGas(successCallback, errorCallback) {
 
           orderItems.push({
             id: item.id,
+            optionId: item.optionId || '',
             name: item.name,
             price: item.price,
             qty: qty,
@@ -2312,6 +2306,7 @@ function loadProductsFromGas(successCallback, errorCallback) {
   </script>
 </body>
 </html>
+
 
 
 
