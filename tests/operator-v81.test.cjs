@@ -1,0 +1,38 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),path=require('node:path');
+const dir=process.env.PRODUCT2_CODE_DIR||path.resolve(__dirname,'..');
+const html=fs.readFileSync(path.join(dir,'operator.html'),'utf8'),code=fs.readFileSync(path.join(dir,'code.js'),'utf8');
+function between(source,a,b){const start=source.indexOf(a),end=source.indexOf(b,start+1);assert.ok(start>=0&&end>start);return source.slice(start,end);}
+const fields={};
+function el(s){return fields[s]||(fields[s]={value:'',hidden:false,textContent:'',innerHTML:'',querySelectorAll:()=>[]});}
+const ctx={Date,Number,String,Array,Object,Set,console,$:el,activeFilter:'all',signedInOperator:{},offlineMode:false,sectionReady:()=>true,sectionProblem:()=>'',data:{orders:[],settings:{},businessSettings:{}},readOnlyData:null,escapeHtml:x=>String(x??''),money:x=>String(x),statusLabel:{pending:'新訂單',completed:'已完成'},cancelArmed:new Set(),renderProductCalculator(){},renderCalculator(){},today:'2026-12-20',sample:{businessSettings:{},settings:{'2026-12-20':{stock:[]}}}};
+vm.createContext(ctx);
+vm.runInContext(between(html,'      function scopedOrdersForDisplay(', '      async function setOrderStatus(')+between(html,'      function getDaySettings(', '      function renderPickupSlotList('),ctx);
+const cfg={pickupStartTime:'16:00',saturdayPickupStartTime:'17:00',pickupEndTime:'21:00',openTime:'06:00',closeTime:'22:00',pickupIntervalMinutes:30,businessDays:['MON','TUE','WED','THU','FRI','SAT'],disabledSlots:[]};
+ctx.readOnlyData={settings:cfg,products:[],businessCalendar:[]};
+let day=ctx.getDaySettings('2026-12-26');assert.equal(day.pickupStartTime,'17:00');assert.equal(day.slots[0].time,'17:00–17:30');assert.ok(day.slots.every(s=>!s.time.startsWith('16:')));
+assert.equal(ctx.getDaySettings('2026-12-25').pickupStartTime,'16:00');
+assert.equal(ctx.getDaySettings('2026-12-27').closed,true);
+ctx.readOnlyData.businessCalendar=[{date:'2026-12-26',businessType:'SPECIAL_OPEN',pickupStartTime:'18:00',pickupEndTime:'20:00'}];
+assert.equal(ctx.getDaySettings('2026-12-26').pickupStartTime,'18:00');
+ctx.readOnlyData.businessCalendar[0].businessType='REGULAR';assert.equal(ctx.getDaySettings('2026-12-26').pickupStartTime,'17:00');
+ctx.readOnlyData.businessCalendar[0]={date:'2026-12-26',businessType:'CLOSED',closed:true};assert.equal(ctx.getDaySettings('2026-12-26').closed,true);
+ctx.readOnlyData=null;ctx.data.businessSettings=cfg;ctx.offlineMode=true;assert.equal(ctx.getDaySettings('2026-12-26').pickupStartTime,'17:00');ctx.offlineMode=false;
+const order=(id,date,name,status='pending')=>({id,pickupDate:date,pickupTime:'17:00',name,status,phone:'0900000000',items:[],amount:30});
+ctx.data.orders=[order('OLD','2026-12-19','甲'),order('DONE','2026-12-20','乙','completed')];
+el('#orderDate').value='2026-12-20';ctx.renderOrders();assert.equal(el('#unfinishedCount').textContent,0);assert.equal(el('#orderCount').textContent,'顯示 1 筆');
+ctx.activeFilter='unfinished';ctx.renderOrders();assert.equal(el('#orderCount').textContent,'顯示 0 筆');assert.equal(el('#unfinishedCount').textContent,0);
+el('#orderDate').value='2026-12-26';ctx.activeFilter='all';ctx.renderOrders();assert.equal(el('#orderCount').textContent,'顯示 0 筆');assert.equal(el('#unfinishedCount').textContent,0);
+el('#orderDate').value='';ctx.renderOrders();assert.equal(el('#unfinishedCount').textContent,1);assert.equal(el('#orderCount').textContent,'顯示 2 筆');
+el('#orderSearch').value='乙';ctx.renderOrders();assert.equal(el('#unfinishedCount').textContent,0);assert.equal(el('#orderCount').textContent,'顯示 1 筆');
+ctx.sectionReady=()=>false;ctx.renderOrders();assert.equal(el('#unfinishedCount').textContent,'…');assert.equal(el('#orderCount').textContent,'訂單載入中');
+const entries={Auto_Open_Time:'06:00',Auto_Close_Time:'22:00',Pickup_Start_Time:'16:00',Pickup_End_Time:'21:00',Saturday_Pickup_Start_Time:17/24,Pickup_Slot_Interval_Minutes:30,Business_Days:'MON,TUE,WED,THU,FRI,SAT',Disabled_Time_Slots:''};
+let writes=[];const table={sheet:{},headers:['Setting_Key','Setting_Value'],rows:Object.entries(entries).map(([Setting_Key,Setting_Value])=>({Setting_Key,Setting_Value}))};
+const backend={Object,String,Number,Date,Array,Error,operatorTable_:()=>table,operatorFormatTime_:v=>typeof v==='number'?String(Math.floor(v*24)).padStart(2,'0')+':00':String(v||''),operatorFindRow_:(t,p)=>{const i=t.rows.findIndex(p);return i<0?null:{row:t.rows[i],rowNumber:i+2};},operatorWriteCells_:(s,n,h,v)=>writes.push({key:table.rows[n-2].Setting_Key,value:v.Setting_Value}),operatorAppendRow_:()=>assert.fail('existing setting should update'),operatorAudit_(){}};
+vm.createContext(backend);vm.runInContext(between(code,'function operatorWriteSettings_(', 'function operatorWriteProductStatus_('),backend);
+const changes={openTime:'06:00',closeTime:'22:00',pickupStartTime:'16:00',pickupEndTime:'21:00',pickupIntervalMinutes:30,businessDays:['MON','TUE','WED','THU','FRI','SAT'],disabledSlots:[],stock:[],saturdayPickupStartTime:'18:00',expected:{saturdayPickupStartTime:'17:00'}};
+backend.operatorWriteSettings_({}, {changes,state:'test'},{});assert.equal(writes.find(w=>w.key==='Pickup_Start_Time').value,'16:00');assert.equal(writes.find(w=>w.key==='Saturday_Pickup_Start_Time').value,'18:00');
+writes=[];assert.throws(()=>backend.operatorWriteSettings_({}, {changes:{...changes,expected:{saturdayPickupStartTime:'16:00'}}},{}),/已被其他人修改/);assert.equal(writes.length,0);
+assert.throws(()=>backend.operatorWriteSettings_({}, {changes:{...changes,saturdayPickupStartTime:'22:00'}},{}),/週六開始時間/);assert.equal(writes.length,0);
+assert.ok(code.includes('saturdayPickupStartTime: operatorFormatTime_(settingsMap.Saturday_Pickup_Start_Time)'));
+assert.ok(html.includes("pickupStartTime: isSaturday ? (currentConfig.pickupStartTime || '16:00') : pickupStartTime"));
+console.log('PASS Saturday slots, weekday/Sunday rules, overrides, scoped badges, loading and independent Saturday writes');
