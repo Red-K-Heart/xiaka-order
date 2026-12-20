@@ -3987,7 +3987,7 @@ function operatorInventoryRows_(ss, date, inventory, mode, actor) {
     var item = inventory[productId] || {};
     if(mode==="opening"&&xiakaBlank_(item.incoming)&&xiakaBlank_(item.reserved))return;
     [item.incoming, item.reserved, item.orderPrep].forEach(function (quantity) {
-      if (!xiakaBlank_(quantity) && (!isFinite(Number(quantity)) || Number(quantity) < 0 || (mode!=="opening" && !isFinite(Number(quantity))))) throw new Error("商品數量無效；開店數量可填非負小數。");
+      if (!xiakaBlank_(quantity) && (!isFinite(Number(quantity)) || Number(quantity) < 0 || false)) throw new Error("商品貨量必須為非負數，可填原規格等值小數。");
     });
     var product = operatorFindRow_(productTable, function (row) { return String(row.Product_ID || "") === productId; });
     if (!product) throw new Error("找不到商品編號：" + productId);
@@ -4914,7 +4914,7 @@ function xiakaCanonicalOptionLine_(product,item,optionsMap,requireOption) {
     o={id:'',name:'',price:Number(product.Price),numerator:1,denominator:1};
   }
   var price=Number(item.Unit_Price!==undefined?item.Unit_Price:item.price);
-  if(configured||requireOption){if(!isFinite(o.price)||o.price<0||price!==o.price)throw new Error('商品售價已更新，請重新載入並核對：'+pid);}
+  if(configured||requireOption){if((!configured&&xiakaBlank_(product.Price))||!isFinite(o.price)||o.price<0||!Number.isSafeInteger(o.price*100)||price!==o.price)throw new Error('商品售價已更新，請重新載入並核對：'+pid);}
   var line=Object.assign({},item,{Option_ID:o.id,Option_Name:o.name,Inventory_Unit_Numerator:o.numerator,Inventory_Unit_Denominator:o.denominator});
   var q=Number(line.Quantity),ticks=xiakaLineTicks_(line),factor=Number(product.Conversion_Factor)||0;
   if(configured&&factor<=0)throw new Error('商品缺少有效換算係數：'+pid);
