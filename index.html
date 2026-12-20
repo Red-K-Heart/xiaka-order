@@ -1316,6 +1316,25 @@ function loadProductsFromGas(successCallback, errorCallback) {
     // 分類導覽
     // ============================================================
 
+    function getCategoryGroups() {
+      const groups = new Map();
+      const prefixGroups = new Map();
+      categoryOrder.forEach(prefix => {
+        const name = String(categoryMap[prefix] || '').trim();
+        const normalizedPrefix = String(prefix).toUpperCase();
+        if (!name || prefixGroups.has(normalizedPrefix)) return;
+        if (!groups.has(name)) groups.set(name, { prefix, name, items: [] });
+        prefixGroups.set(normalizedPrefix, groups.get(name));
+      });
+      rawProducts.forEach(item => {
+        const group = prefixGroups.get(getPrefix(item.id));
+        if (group) group.items.push(item);
+      });
+      return [...groups.values()]
+        .filter(group => group.items.length)
+        .map(group => ({ ...group, items: group.items.sort(compareProductsForDisplay) }));
+    }
+
     function renderNavigation() {
 
       const navContainer =
@@ -1324,23 +1343,7 @@ function loadProductsFromGas(successCallback, errorCallback) {
       navContainer.innerHTML = '';
 
 
-      categoryOrder.forEach(prefix => {
-
-        const catName =
-          categoryMap[prefix];
-
-        if (!catName) return;
-
-
-        const hasItems =
-          rawProducts.some(
-            p =>
-              getPrefix(p.id) ===
-              String(prefix).toUpperCase()
-          );
-
-
-        if (!hasItems) return;
+      getCategoryGroups().forEach(({ prefix, name: catName }) => {
 
 
         const btn =
@@ -1394,24 +1397,7 @@ function loadProductsFromGas(successCallback, errorCallback) {
       container.innerHTML = '';
 
 
-      categoryOrder.forEach(prefix => {
-
-        const normalizedPrefix =
-          String(prefix).toUpperCase();
-
-        const catName =
-          categoryMap[prefix] || '其他類';
-
-
-        const items =
-          rawProducts.filter(
-            p =>
-              getPrefix(p.id) ===
-              normalizedPrefix
-          ).sort(compareProductsForDisplay);
-
-
-        if (items.length === 0) return;
+      getCategoryGroups().forEach(({ prefix, name: catName, items }) => {
 
 
         const section =
