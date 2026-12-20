@@ -11,6 +11,7 @@
     .no-scrollbar::-webkit-scrollbar { display: none; }
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
     html { scroll-behavior: smooth; }
+    .category-section { scroll-margin-top: var(--category-scroll-offset, 20rem); }
     #storeAnnouncement::backdrop { background: rgb(0 0 0 / 0.6); }
     #productSections .product-unavailable {
       background-color: #f3f4f6;
@@ -1335,6 +1336,20 @@ function loadProductsFromGas(successCallback, errorCallback) {
         .map(group => ({ ...group, items: group.items.sort(compareProductsForDisplay) }));
     }
 
+    // Keep category headings below the full sticky header, including the banner.
+    let categoryHeaderObserver = null;
+    function updateCategoryScrollOffset() {
+      const header = document.querySelector('header');
+      if (!header) return;
+      document.documentElement.style.setProperty(
+        '--category-scroll-offset',
+        `${Math.ceil(header.getBoundingClientRect().height) + 12}px`
+      );
+    }
+
+    window.addEventListener('resize', updateCategoryScrollOffset);
+    document.querySelector('header img')?.addEventListener('load', updateCategoryScrollOffset);
+
     function renderNavigation() {
 
       const navContainer =
@@ -1365,6 +1380,12 @@ function loadProductsFromGas(successCallback, errorCallback) {
         navContainer.appendChild(btn);
 
       });
+
+      updateCategoryScrollOffset();
+      if (!categoryHeaderObserver && typeof ResizeObserver !== 'undefined') {
+        categoryHeaderObserver = new ResizeObserver(updateCategoryScrollOffset);
+        categoryHeaderObserver.observe(document.querySelector('header'));
+      }
     }
 
 
@@ -1409,7 +1430,7 @@ function loadProductsFromGas(successCallback, errorCallback) {
 
 
         section.className =
-          'scroll-mt-28';
+          'category-section';
 
 
         section.innerHTML = `
