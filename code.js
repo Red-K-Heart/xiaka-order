@@ -2502,6 +2502,10 @@ function getBusinessScheduleForDate_(dateValue, now) {
   var closeTime = operatorFormatTime_(settings.Auto_Close_Time) || "17:30";
   var pickupStart = operatorFormatTime_(settings.Pickup_Start_Time) || "16:00";
   var pickupEnd = operatorFormatTime_(settings.Pickup_End_Time) || "17:30";
+  // v79: Saturday pickup starts independently; date-specific special opening still takes precedence.
+  if (dayCodes[utcDay] === "SAT") {
+    pickupStart = operatorFormatTime_(settings.Saturday_Pickup_Start_Time) || pickupStart;
+  }
   var interval = Number(settings.Pickup_Slot_Interval_Minutes) || 30;
   var disabledSlots = String(settings.Disabled_Time_Slots || "").split(",").map(function (item) { return item.trim(); }).filter(Boolean);
   var globalClosed = String(settings.Store_Status || "OPEN").trim().toUpperCase() === "CLOSED";
