@@ -3876,13 +3876,14 @@ function operatorWriteSettings_(ss, payload, actor) {
   var table = operatorTable_(ss, "Settings", ["Setting_Key", "Setting_Value"]);
   var expected = changes.expected || {};
   var keys = { openTime: "Auto_Open_Time", closeTime: "Auto_Close_Time", pickupStartTime: "Pickup_Start_Time", pickupEndTime: "Pickup_End_Time", pickupIntervalMinutes: "Pickup_Slot_Interval_Minutes", businessDays: "Business_Days", disabledSlots: "Disabled_Time_Slots" };
+  if (Object.prototype.hasOwnProperty.call(changes, "saturdayPickupStartTime")) keys.saturdayPickupStartTime = "Saturday_Pickup_Start_Time";
   var current = {};
   table.rows.forEach(function (row) { current[String(row.Setting_Key || "")] = row.Setting_Value; });
   var before = {}, after = {};
   Object.keys(keys).forEach(function (key) {
     var settingKey = keys[key];
       var currentValue = current[settingKey] == null ? "" : String(current[settingKey]).trim();
-      if (["Auto_Open_Time", "Auto_Close_Time", "Pickup_Start_Time", "Pickup_End_Time"].indexOf(settingKey) >= 0) currentValue = operatorFormatTime_(current[settingKey]);
+      if (["Auto_Open_Time", "Auto_Close_Time", "Pickup_Start_Time", "Pickup_End_Time", "Saturday_Pickup_Start_Time"].indexOf(settingKey) >= 0) currentValue = operatorFormatTime_(current[settingKey]);
     var expectedValue = expected[key];
     if (key === "businessDays") {
       var currentDays = currentValue.split(",").map(function (v) { return v.trim(); }).filter(Boolean).sort().join(",");
@@ -3906,6 +3907,11 @@ function operatorWriteSettings_(ss, payload, actor) {
   var pickupStartMinutes = Number(String(after.Pickup_Start_Time).slice(0, 2)) * 60 + Number(String(after.Pickup_Start_Time).slice(3, 5));
   var pickupEndMinutes = Number(String(after.Pickup_End_Time).slice(0, 2)) * 60 + Number(String(after.Pickup_End_Time).slice(3, 5));
   if (pickupEndMinutes <= pickupStartMinutes) throw new Error("可取餐結束時間必須晚於開始時間。");
+  var saturdayStart = after.Saturday_Pickup_Start_Time || operatorFormatTime_(current.Saturday_Pickup_Start_Time);
+  if (saturdayStart && after.Business_Days.split(",").indexOf("SAT") >= 0) {
+    var saturdayMinutes = Number(saturdayStart.slice(0, 2)) * 60 + Number(saturdayStart.slice(3, 5));
+    if (pickupEndMinutes <= saturdayMinutes) throw new Error("可取餐結束時間必須晚於週六開始時間。");
+  }
   (Array.isArray(changes.disabledSlots) ? changes.disabledSlots : []).forEach(function (range) {
     if (!/^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/.test(String(range || "").replace(/\s/g, ""))) throw new Error("停用取餐時段格式無效。");
   });
@@ -4466,6 +4472,7 @@ function getOperatorReadSnapshotUncached_(context) {
       openTime: operatorFormatTime_(settingsMap.Auto_Open_Time),
       closeTime: operatorFormatTime_(settingsMap.Auto_Close_Time),
       pickupStartTime: operatorFormatTime_(settingsMap.Pickup_Start_Time),
+      saturdayPickupStartTime: operatorFormatTime_(settingsMap.Saturday_Pickup_Start_Time),
       pickupEndTime: operatorFormatTime_(settingsMap.Pickup_End_Time),
       pickupIntervalMinutes: Number(settingsMap.Pickup_Slot_Interval_Minutes) || 30,
       businessDays: String(settingsMap.Business_Days || "MON,TUE,WED,THU,FRI,SAT").split(",").map(function (v) { return v.trim(); }).filter(Boolean),
