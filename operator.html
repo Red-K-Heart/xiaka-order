@@ -1010,6 +1010,16 @@
         }catch(error){showToast(error.message);}
         finally{onsiteSaving=false;renderOrders();}
       }
+      function scopedOrdersForDisplay(orders, date, query) {
+        const normalizedQuery = String(query || '').trim().toLowerCase();
+        return orders.filter(order => (!date || order.pickupDate === date) &&
+          (!normalizedQuery || [order.id, order.name, order.phone].some(value =>
+            String(value || '').toLowerCase().includes(normalizedQuery))));
+      }
+      function weeklyPickupStart(day, settings) {
+        const saturday = new Date(day + 'T12:00:00Z').getUTCDay() === 6;
+        return (saturday && settings.saturdayPickupStartTime) || settings.pickupStartTime || '';
+      }
       function renderOrders() {
         const calculatorMode = activeFilter === 'calculator';
         const productMode = activeFilter === 'product-calculator';
@@ -1019,7 +1029,10 @@
         $('#orderList').hidden = calculatorMode || productMode;
         const query = $('#orderSearch').value.trim().toLowerCase();
         const date = $('#orderDate').value;
-        $('#unfinishedCount').textContent = data.orders.filter(order => ['pending', 'preparing'].includes(order.status)).length;
+        const scopedOrders = scopedOrdersForDisplay(data.orders, date, query);
+        const ordersLoading = signedInOperator && !offlineMode && !sectionReady('orders', date);
+        $('#unfinishedCount').textContent = ordersLoading ? '…' : scopedOrders.filter(order => ['pending', 'preparing'].includes(order.status)).length;
+        $('#unfinishedCount').title = '依目前取餐日期與搜尋條件計算；清空日期才統計全部日期';
         if(signedInOperator&&!offlineMode&&!sectionReady('orders',date)&&!productMode&&!calculatorMode){$('#orderCount').textContent='訂單載入中';$('#orderList').innerHTML='<div class="empty">'+escapeHtml(sectionProblem('orders',date)||'正在讀取此日期訂單…')+'</div>';return;}
         if (productMode) { $('#orderCount').textContent='現場計算(產品)模式';renderProductCalculator();return; }
         if (calculatorMode) {
@@ -1027,12 +1040,9 @@
           renderCalculator();
           return;
         }
-        const visible = data.orders.filter(order => {
-          const matchesStatus = activeFilter === 'all' || (activeFilter === 'unfinished' ? ['pending', 'preparing'].includes(order.status) : order.status === activeFilter);
-          const matchesQuery = !query || [order.id, order.name, order.phone].some(value => String(value).toLowerCase().includes(query));
-          const matchesDate = !date || order.pickupDate === date;
-          return matchesStatus && matchesQuery && matchesDate;
-        }).sort((a,b) => `${a.pickupDate} ${a.pickupTime}`.localeCompare(`${b.pickupDate} ${b.pickupTime}`));
+        const visible = scopedOrders.filter(order =>
+          activeFilter === 'all' || (activeFilter === 'unfinished' ? ['pending', 'preparing'].includes(order.status) : order.status === activeFilter)
+        ).sort((a,b) => `${a.pickupDate} ${a.pickupTime}`.localeCompare(`${b.pickupDate} ${b.pickupTime}`));
         $('#orderCount').textContent = `顯示 ${visible.length} 筆`;
         const list = $('#orderList');
         const expandedOrders = new Set([...list.querySelectorAll('details[open]')].map(item => item.dataset.order));
@@ -1075,9 +1085,9 @@
           const isClosed = !!source.closed || !!calendarDay.closed || (!isSpecialOpen && businessDays.indexOf(weekdayCode) < 0);
           const openTime = calendarDay.openTime || source.openTime || '';
           const closeTime = calendarDay.closeTime || source.closeTime || '';
-          const pickupStart = calendarDay.pickupStartTime || source.pickupStartTime || '';
-          const pickupEnd = calendarDay.pickupEndTime || source.pickupEndTime || '';
-          const interval = Number(calendarDay.pickupIntervalMinutes || source.pickupIntervalMinutes) || 30;
+          const pickupStart = (isSpecialOpen && calendarDay.pickupStartTime) || weeklyPickupStart(day, source);
+          const pickupEnd = (isSpecialOpen && calendarDay.pickupEndTime) || source.pickupEndTime || '';
+          const interval = Number((isSpecialOpen && calendarDay.pickupIntervalMinutes) || source.pickupIntervalMinutes) || 30;
           const slots = buildPickupSlots(day, pickupStart, pickupEnd, interval, source.disabledSlots || [], isClosed);
           return {
             closed: isClosed,
@@ -1100,7 +1110,7 @@
           data.settings[day] = {
             closed: !!config.closed || !!calendarDay.closed || (calendarDay.businessType !== 'SPECIAL_OPEN' && !businessDays.includes(weekday)),
             openTime: calendarDay.openTime || config.openTime || '06:00', closeTime: calendarDay.closeTime || config.closeTime || '17:30',
-            pickupStartTime: calendarDay.pickupStartTime || config.pickupStartTime || '16:00', pickupEndTime: calendarDay.pickupEndTime || config.pickupEndTime || '17:30',
+            pickupStartTime: (calendarDay.businessType === 'SPECIAL_OPEN' && calendarDay.pickupStartTime) || weeklyPickupStart(day, config) || '16:00', pickupEndTime: (calendarDay.businessType === 'SPECIAL_OPEN' && calendarDay.pickupEndTime) || config.pickupEndTime || '17:30',
             pickupIntervalMinutes: Number(calendarDay.pickupIntervalMinutes || config.pickupIntervalMinutes) || 30,
             disabledSlots: config.disabledSlots || [], note: calendarDay.note || '',
             stock: JSON.parse(JSON.stringify(data.cachedProducts?.length ? data.cachedProducts : sample.settings[today].stock))
@@ -1286,7 +1296,7 @@
         $('#pickupIntervalMinutes').value = pickupIntervalMinutes;
         populateTimeChoices(pickupIntervalMinutes, {
           openTime: config.openTime || '06:00', closeTime: config.closeTime || '17:30',
-          pickupStartTime: config.pickupStartTime || '16:00', pickupEndTime: config.pickupEndTime || '17:30'
+          pickupStartTime: weeklyPickupStart(day, config) || '16:00', pickupEndTime: config.pickupEndTime || '17:30'
         });
         $$('[data-business-day]').forEach(input => { input.checked = businessDays.includes(input.value); input.disabled = !canEdit || !settingsEditMode; });
         updateBusinessDaysSummary();
@@ -1821,14 +1831,19 @@
         if (!Number.isInteger(pickupIntervalMinutes) || pickupIntervalMinutes < 1 || pickupIntervalMinutes > 720) return showToast('取餐時段間隔需為 1 至 720 的整數分鐘');
         const stockSettings = getDaySettings($('#settingDate').value || today).stock;
         const currentDaySettings = getDaySettings($('#settingDate').value || today);
-        const changes = { openTime, closeTime, pickupStartTime, pickupEndTime, pickupIntervalMinutes, businessDays,
+        const currentConfig = readOnlyData?.settings || data.businessSettings || {};
+        const isSaturday = new Date(($('#settingDate').value || today) + 'T12:00:00Z').getUTCDay() === 6;
+        const changes = { openTime, closeTime, pickupStartTime: isSaturday ? (currentConfig.pickupStartTime || '16:00') : pickupStartTime, pickupEndTime, pickupIntervalMinutes, businessDays,
           disabledSlots: currentDaySettings.disabledSlots || [], stockReason: $('#stockReason').value.trim(),
           stock: $$('[data-qty]').map(input => { const item = stockSettings[Number(input.dataset.qty)]; return { id: item.id, quantity: Math.max(0, Number(input.value) || 0), manualHidden: !!$(`[data-hidden="${input.dataset.qty}"]`)?.checked, expectedQuantity: Number(item.stockQty ?? item.quantity) || 0, expectedReservedQty: Number(item.reservedQty) || 0, expectedListingStatus: String(item.listingStatus ?? '') }; }) };
+        const saturdayStart = isSaturday ? pickupStartTime : currentConfig.saturdayPickupStartTime;
+        if (saturdayStart) changes.saturdayPickupStartTime = saturdayStart;
         if (readOnlyData) {
           if (!signedInOperator || !confirm('確認更新試算表中的營業時間、取餐時段、每週營業日及商品庫存？')) return;
           changes.expected = {
             openTime: readOnlyData.settings.openTime || '', closeTime: readOnlyData.settings.closeTime || '',
             pickupStartTime: readOnlyData.settings.pickupStartTime || '', pickupEndTime: readOnlyData.settings.pickupEndTime || '',
+            saturdayPickupStartTime: readOnlyData.settings.saturdayPickupStartTime || '',
             pickupIntervalMinutes: readOnlyData.settings.pickupIntervalMinutes || 30,
             businessDays: readOnlyData.settings.businessDays || [],
             disabledSlots: (readOnlyData.settings.disabledSlots || []).join(',')
@@ -1847,7 +1862,7 @@
 
         const day = $('#settingDate').value || today, settings = getDaySettings(day);
         const oldStock = JSON.parse(JSON.stringify(settings.stock));
-        data.businessSettings = { openTime, closeTime, pickupStartTime, pickupEndTime, pickupIntervalMinutes, businessDays };
+        data.businessSettings = { openTime, closeTime, pickupStartTime: changes.pickupStartTime, pickupEndTime, pickupIntervalMinutes, businessDays, saturdayPickupStartTime: saturdayStart || '' };
         if (offlineMode) data.pendingBusinessSettings = true;
         settings.openTime = openTime; settings.closeTime = closeTime; settings.pickupStartTime = pickupStartTime;
         settings.pickupEndTime = pickupEndTime; settings.pickupIntervalMinutes = pickupIntervalMinutes;
