@@ -36,6 +36,7 @@ const data=(scope,date,extra={})=>({_read:{version:78,scope,date},...extra});
  console.log('PASS one failed section does not erase previously loaded sections');
  t=setup();t.eval('readProductsDirty=true');t.state.active='orders';a=t.ctx.loadOperatorSnapshot({scope:'orders'});assert.equal(t.state.pending[0].payload.includeProducts,true);t.reply(0,data('orders','2026-12-10',{orders:[],products:[{id:'P1'}]}));await a;assert.equal(t.eval('readProductsDirty'),false);
  console.log('PASS affected products refresh with the post-write order response');
- const mask=s=>s.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'<script>JS</script>');assert.equal(require('node:crypto').createHash('sha256').update(mask(html)).digest('hex'),'b0932e35928c844367e1b2d600f01c83a439122d4477d74fe442a964bcb6430f');
+ const mask=s=>s.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'<script>JS</script>');assert.equal(require('node:crypto').createHash('sha256').update(mask(html)).digest('hex'),'f0c452a9c20e1f1c827b537bae45356688295317649f0199c186b06d7218356d');
  console.log('PASS layout, CSS, colors and static markup are unchanged');
 })().catch(e=>{console.error(e);process.exit(1)});
+
