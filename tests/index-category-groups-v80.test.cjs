@@ -14,7 +14,10 @@ function functionSource(name) {
   throw new Error('Missing function end: ' + name);
 }
 const nav = { innerHTML: '', children: [], appendChild(x) { this.children.push(x); } };
+let headerHeight = 308;
+const scrollProperties = {};
 const ctx = {
+  categoryHeaderObserver: null,
   categoryOrder: ['G', 'Q', 'V', 'S', 'C', 'X'],
   categoryMap: { G: '雞G類', Q: 'Q彈小點心', V: '清爽時蔬', S: 'Q彈小點心', C: '清爽時蔬', X: '分享好食組' },
   rawProducts: [
@@ -24,10 +27,14 @@ const ctx = {
     { id: 'C001', inventoryManaged: true, availableQty: 1 },
     { id: 'G001', inventoryManaged: false }
   ],
-  document: { getElementById: () => nav, createElement: () => ({}) }
+  document: {
+    getElementById: () => nav, createElement: () => ({}),
+    querySelector: () => ({ getBoundingClientRect: () => ({ height: headerHeight }) }),
+    documentElement: { style: { setProperty: (key, value) => { scrollProperties[key] = value; } } }
+  }
 };
 vm.createContext(ctx);
-vm.runInContext(['getPrefix', 'isProductOrderable', 'productRatingScore', 'compareProductsForDisplay', 'getCategoryGroups', 'renderNavigation'].map(functionSource).join('\n'), ctx);
+vm.runInContext(['getPrefix', 'isProductOrderable', 'productRatingScore', 'compareProductsForDisplay', 'getCategoryGroups', 'updateCategoryScrollOffset', 'renderNavigation'].map(functionSource).join('\n'), ctx);
 const groups = ctx.getCategoryGroups();
 assert.deepEqual(Array.from(groups, g => g.name), ['雞G類', 'Q彈小點心', '清爽時蔬']);
 assert.equal(groups[1].prefix, 'Q');
@@ -37,6 +44,10 @@ assert.equal(groups[2].items.length, 2);
 assert.equal(groups.flatMap(g => g.items).length, 9);
 assert.equal(new Set(groups.flatMap(g => g.items).map(p => p.id)).size, 9);
 ctx.renderNavigation();
+assert.equal(scrollProperties['--category-scroll-offset'], '320px');
+headerHeight = 245.4;
+ctx.updateCategoryScrollOffset();
+assert.equal(scrollProperties['--category-scroll-offset'], '258px');
 assert.equal(nav.children.length, 3);
 assert.equal(nav.children[1].href, '#sec-Q');
 assert.equal(nav.children[1].innerText, 'Q彈小點心');
